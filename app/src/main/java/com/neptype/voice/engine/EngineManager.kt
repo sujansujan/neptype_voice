@@ -1,0 +1,417 @@
+package com.neptype.voice.engine
+
+import android.content.Context
+import android.util.Log
+import com.neptype.voice.audio.AudioClauseSplitter
+import com.neptype.voice.data.DictionaryRepository
+import com.neptype.voice.data.RamPolicy
+import com.neptype.voice.data.SettingsRepository
+import com.neptype.voice.model.NepaliMode
+import com.neptype.voice.model.NepaliPunctuationPolisher
+import com.neptype.voice.model.RomanizedNepaliCleaner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+
+sealed class EngineState {
+    data object Unloaded : EngineState()
+    data class Loading(val modelName: String) : EngineState()
+    data class Ready(val modelName: String, val info: NativeModelInfo, val punctuatorLoaded: Boolean) : EngineState()
+    data class Transcribing(val modelName: String, val mode: NepaliMode) : EngineState()
+    data class Error(val message: String) : EngineState()
+}
+
+data class TranscriptionOutcome(
+    val text: String,
+    val mode: NepaliMode,
+    val audioDurationMs: Long,
+    val inferenceMs: Long,
+    val wasTruncated: Boolean,
+    val aborted: Boolean = false,
+    val errorMessage: String? = null
+)
+
+class EngineManager(
+    private val context: Context,
+    private val settings: SettingsRepository,
+    private val dictionary: DictionaryRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val opMutex = Mutex()
+
+    @Volatile
+    private var nativeHandle: Long = 0L
+    private var loadedModelPath: String = ""
+    private var loadedThreads: Int = -1
+    private var loadedUseMmap: Boolean = true
+    private var cachedInfo: NativeModelInfo? = null
+
+    @Volatile
+    private var punctuatorHandle: Long = 0L
+    private var loadedPunctuatorPath: String = ""
+    private var loadedPunctuatorThreads: Int = -1
+
+    private var idleUnloadJob: Job? = null
+
+    private val _state = MutableStateFlow<EngineState>(EngineState.Unloaded)
+    val state: StateFlow<EngineState> = _state.asStateFlow()
+
+    init {
+        runCatching { NativeTranscribeEngine.nativeInitLogging() }
+            .onFailure { Log.e(TAG, "Failed to init native logging", it) }
+        // Extract bundled Cadence-Fast punctuator in background on fresh installs
+        scope.launch {
+            val extracted = ModelStorage.ensureBundledPunctuatorExtracted(context)
+            if (extracted != null && settings.current.punctuatorPath.isBlank()) {
+                settings.setPunctuatorPath(extracted.absolutePath)
+            }
+        }
+    }
+
+    fun getMaxAudioMsOrDefault(): Long {
+        val max = cachedInfo?.maxAudioMs ?: 0L
+        return if (max > 5_000L) max else DEFAULT_MAX_AUDIO_MS
+    }
+
+    suspend fun ensureModelLoaded(): Result<NativeModelInfo> = withContext(Dispatchers.IO) {
+        opMutex.withLock {
+            val res = ensureLoadedLocked()
+            if (res.isSuccess && settings.current.punctuationEnabled) {
+                ensurePunctuatorLoadedLocked()
+                refreshReadyStateLocked()
+            }
+            res
+        }
+    }
+
+    fun warmUpAsync() {
+        scope.launch {
+            val file = ModelStorage.findBestAvailableModel(context, settings.current.modelPath)
+            if (file != null && nativeHandle == 0L) {
+                ensureModelLoaded()
+            }
+        }
+    }
+
+    fun requestAbort() {
+        val h = nativeHandle
+        if (h != 0L) {
+            NativeTranscribeEngine.nativeRequestAbort(h)
+        }
+    }
+
+    suspend fun transcribe(pcm: FloatArray, mode: NepaliMode): TranscriptionOutcome = withContext(Dispatchers.IO) {
+        val audioDurationMs = (pcm.size * 1000L) / 16_000L
+        opMutex.withLock {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+
+            val loadResult = ensureLoadedLocked()
+            if (loadResult.isFailure) {
+                val msg = loadResult.exceptionOrNull()?.message ?: "Model failed to load"
+                return@withLock TranscriptionOutcome(
+                    text = "",
+                    mode = mode,
+                    audioDurationMs = audioDurationMs,
+                    inferenceMs = 0L,
+                    wasTruncated = false,
+                    errorMessage = msg
+                )
+            }
+
+            val modelName = File(loadedModelPath).name
+            _state.value = EngineState.Transcribing(modelName, mode)
+
+            val curSettings = settings.current
+            val clauses = AudioClauseSplitter.splitAndTrim(pcm, curSettings.pauseSplitMs)
+
+            val startNs = System.nanoTime()
+            val shouldPunctuate = curSettings.punctuationEnabled &&
+                (mode != NepaliMode.ROMANIZED || curSettings.punctuateRomanized)
+            val punctReady = shouldPunctuate && ensurePunctuatorLoadedLocked()
+            val latinOnly = (mode == NepaliMode.ROMANIZED)
+            val sensitivity = curSettings.punctuationSensitivity.level
+
+            val finalParts = ArrayList<String>(clauses.size)
+            var anyTruncated = false
+
+            for (clausePcm in clauses) {
+                val nativeRes = NativeTranscribeEngine.nativeTranscribe(
+                    handle = nativeHandle,
+                    pcm = clausePcm,
+                    language = mode.languageCode,
+                    itnMode = mode.itnMode
+                )
+
+                if (nativeRes.isAborted) {
+                    refreshReadyStateLocked()
+                    scheduleIdleUnloadIfNeeded()
+                    return@withLock TranscriptionOutcome(
+                        text = "",
+                        mode = mode,
+                        audioDurationMs = audioDurationMs,
+                        inferenceMs = (System.nanoTime() - startNs) / 1_000_000L,
+                        wasTruncated = false,
+                        aborted = true
+                    )
+                }
+
+                if (!nativeRes.isUsable) {
+                    refreshReadyStateLocked()
+                    scheduleIdleUnloadIfNeeded()
+                    return@withLock TranscriptionOutcome(
+                        text = "",
+                        mode = mode,
+                        audioDurationMs = audioDurationMs,
+                        inferenceMs = (System.nanoTime() - startNs) / 1_000_000L,
+                        wasTruncated = false,
+                        errorMessage = nativeRes.statusMessage.ifBlank { "Transcription error (${nativeRes.statusCode})" }
+                    )
+                }
+
+                if (nativeRes.wasTruncated) {
+                    anyTruncated = true
+                }
+
+                var piece = nativeRes.text.trim()
+                if (piece.isEmpty()) continue
+
+                if (mode.applyRomanizedCleaner && curSettings.cleanRomanized) {
+                    piece = RomanizedNepaliCleaner.clean(piece)
+                }
+                val dictRules = dictionary.current
+                if (dictRules.isNotEmpty()) {
+                    piece = DictionaryRepository.applyRules(piece, dictRules)
+                }
+                if (punctReady) {
+                    piece = NativeTranscribeEngine.nativePunctuate(
+                        handle = punctuatorHandle,
+                        text = piece,
+                        latinOnly = latinOnly,
+                        sensitivity = sensitivity
+                    ).trim()
+                }
+                if (shouldPunctuate && curSettings.smartNepaliPolisher) {
+                    piece = NepaliPunctuationPolisher.polish(piece, isRomanized = latinOnly)
+                }
+                if (dictRules.isNotEmpty()) {
+                    piece = DictionaryRepository.applyRules(piece, dictRules)
+                }
+                if (piece.isNotEmpty()) {
+                    finalParts.add(piece)
+                }
+            }
+
+            val cleaned = finalParts.joinToString(" ").trim()
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            refreshReadyStateLocked()
+
+            if (curSettings.ramPolicy == RamPolicy.UNLOAD_IMMEDIATELY) {
+                unloadLocked()
+            } else {
+                scheduleIdleUnloadIfNeeded()
+            }
+
+            TranscriptionOutcome(
+                text = cleaned,
+                mode = mode,
+                audioDurationMs = audioDurationMs,
+                inferenceMs = elapsedMs,
+                wasTruncated = anyTruncated
+            )
+        }
+    }
+
+    fun onOverlayHidden() {
+        if (settings.current.ramPolicy == RamPolicy.WHILE_OVERLAY_VISIBLE && (nativeHandle != 0L || punctuatorHandle != 0L)) {
+            scheduleIdleUnload(RamPolicy.WHILE_OVERLAY_VISIBLE.idleTimeoutMs)
+        }
+    }
+
+    fun onOverlayShown() {
+        if (settings.current.ramPolicy == RamPolicy.WHILE_OVERLAY_VISIBLE) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+        }
+    }
+
+    fun unloadAsync() {
+        scope.launch {
+            opMutex.withLock {
+                unloadLocked()
+            }
+        }
+    }
+
+    fun onLowMemory() {
+        Log.w(TAG, "Low memory callback received; unloading native models if idle")
+        scope.launch {
+            if (opMutex.tryLock()) {
+                try {
+                    unloadLocked()
+                } finally {
+                    opMutex.unlock()
+                }
+            }
+        }
+    }
+
+    private fun refreshReadyStateLocked() {
+        val info = cachedInfo
+        if (info != null && nativeHandle != 0L) {
+            _state.value = EngineState.Ready(
+                modelName = File(loadedModelPath).name,
+                info = info,
+                punctuatorLoaded = punctuatorHandle != 0L
+            )
+        }
+    }
+
+    private fun ensureLoadedLocked(): Result<NativeModelInfo> {
+        val currentSettings = settings.current
+        val modelFile = ModelStorage.findBestAvailableModel(context, currentSettings.modelPath)
+            ?: return Result.failure(IllegalStateException("No GGUF model selected. Open NepType Voice to pick indic-transcribe-flex-Q8_0.gguf."))
+
+        if (currentSettings.modelPath != modelFile.absolutePath) {
+            settings.setModelPath(modelFile.absolutePath)
+        }
+
+        val effectiveThreads = PerfCoreDetector.resolveThreadCount(currentSettings.cpuThreads)
+
+        val needsReload = nativeHandle == 0L ||
+            loadedModelPath != modelFile.absolutePath ||
+            loadedThreads != effectiveThreads ||
+            loadedUseMmap != currentSettings.useMmap
+
+        if (!needsReload && cachedInfo != null) {
+            return Result.success(cachedInfo!!)
+        }
+
+        if (nativeHandle != 0L) {
+            unloadAsrLocked()
+        }
+
+        _state.value = EngineState.Loading(modelFile.name)
+
+        val handle = NativeTranscribeEngine.nativeLoadModel(
+            modelPath = modelFile.absolutePath,
+            threads = effectiveThreads,
+            useMmap = currentSettings.useMmap
+        )
+        if (handle == 0L) {
+            val err = NativeTranscribeEngine.nativeGetLastError().ifBlank { "Failed to load GGUF model" }
+            _state.value = EngineState.Error(err)
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val info = NativeTranscribeEngine.nativeGetModelInfo(handle)
+            ?: NativeModelInfo(arch = "unknown", variant = "", backend = "cpu", maxAudioMs = 0L, loadMs = 0f)
+
+        nativeHandle = handle
+        loadedModelPath = modelFile.absolutePath
+        loadedThreads = effectiveThreads
+        loadedUseMmap = currentSettings.useMmap
+        cachedInfo = info
+        refreshReadyStateLocked()
+        return Result.success(info)
+    }
+
+    private fun ensurePunctuatorLoadedLocked(): Boolean {
+        val currentSettings = settings.current
+        val pFile = ModelStorage.findBestAvailablePunctuator(context, currentSettings.punctuatorPath)
+            ?: ModelStorage.ensureBundledPunctuatorExtracted(context)
+            ?: return false
+
+        if (currentSettings.punctuatorPath != pFile.absolutePath) {
+            settings.setPunctuatorPath(pFile.absolutePath)
+        }
+
+        val effectiveThreads = PerfCoreDetector.resolveThreadCount(currentSettings.cpuThreads)
+        val needsReload = punctuatorHandle == 0L ||
+            loadedPunctuatorPath != pFile.absolutePath ||
+            loadedPunctuatorThreads != effectiveThreads
+
+        if (!needsReload) {
+            return true
+        }
+
+        unloadPunctuatorLocked()
+        val h = NativeTranscribeEngine.nativeLoadPunctuator(pFile.absolutePath, effectiveThreads)
+        if (h == 0L) {
+            Log.w(TAG, "Failed to load Cadence-Fast punctuator: ${NativeTranscribeEngine.nativeGetLastError()}")
+            return false
+        }
+        punctuatorHandle = h
+        loadedPunctuatorPath = pFile.absolutePath
+        loadedPunctuatorThreads = effectiveThreads
+        return true
+    }
+
+    private fun unloadAsrLocked() {
+        val h = nativeHandle
+        nativeHandle = 0L
+        loadedModelPath = ""
+        cachedInfo = null
+        if (h != 0L) {
+            NativeTranscribeEngine.nativeUnloadModel(h)
+        }
+    }
+
+    private fun unloadPunctuatorLocked() {
+        val h = punctuatorHandle
+        punctuatorHandle = 0L
+        loadedPunctuatorPath = ""
+        loadedPunctuatorThreads = -1
+        if (h != 0L) {
+            NativeTranscribeEngine.nativeUnloadPunctuator(h)
+        }
+    }
+
+    private fun unloadLocked() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        unloadAsrLocked()
+        unloadPunctuatorLocked()
+        _state.value = EngineState.Unloaded
+    }
+
+    private fun scheduleIdleUnloadIfNeeded() {
+        val policy = settings.current.ramPolicy
+        when (policy) {
+            RamPolicy.UNLOAD_IMMEDIATELY -> unloadLocked()
+            RamPolicy.IDLE_2_MIN, RamPolicy.IDLE_5_MIN -> scheduleIdleUnload(policy.idleTimeoutMs)
+            RamPolicy.WHILE_OVERLAY_VISIBLE, RamPolicy.ALWAYS_LOADED -> {
+                idleUnloadJob?.cancel()
+                idleUnloadJob = null
+            }
+        }
+    }
+
+    private fun scheduleIdleUnload(delayMs: Long) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = scope.launch {
+            delay(delayMs)
+            opMutex.withLock {
+                if (nativeHandle != 0L || punctuatorHandle != 0L) {
+                    Log.i(TAG, "Auto-unloading models after ${delayMs}ms idle")
+                    unloadLocked()
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "NepTypeEngineManager"
+        private const val DEFAULT_MAX_AUDIO_MS = 45_000L
+    }
+}

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Nepal double-pennant flag silhouette in Simrik Crimson with Himalayan Navy border -->
+    <path
+        android:fillColor="#DC143C"
+        android:strokeColor="#003893"
+        android:strokeWidth="4.2"
+        android:strokeLineJoin="miter"
+        android:pathData="M30,22 L78,52 L50,52 L82,84 L30,84 Z" />
+    <!-- Upper crescent moon motif -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41.5,43.5a5.2,5.2 0 1,0 7.6,-4.6a4.2,4.2 0 1,1 -7.6,4.6z" />
+    <!-- Lower stylized mic / Surya emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45,59c-2.6,0 -4.8,2.1 -4.8,4.8v5.4c0,2.6 2.1,4.8 4.8,4.8s4.8,-2.1 4.8,-4.8v-5.4c0,-2.6 -2.1,-4.8 -4.8,-4.8zM53,69.2c0,4.4 -3.6,8 -8,8s-8,-3.6 -8,-8h-2.2c0,5.2 4,9.5 9,10.1V82h2.4v-2.7c5,-0.6 9,-4.9 9,-10.1H53z" />
+</vector>

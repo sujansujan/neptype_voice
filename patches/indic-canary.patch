@@ -1,0 +1,174 @@
+﻿diff --git a/src/arch/canary/model.cpp b/src/arch/canary/model.cpp
+index 6fd050a..a0fb54a 100644
+--- a/src/arch/canary/model.cpp
++++ b/src/arch/canary/model.cpp
+@@ -389,6 +389,12 @@ transcribe_status load_header(Loader &                             loader,
+                             m->hparams.prompt_format == "canary2" &&
+                                 (m->hparams.tokenizer_single_sp || !m->hparams.tok_lang_codes.empty()));
+ 
++    // Indic-Transcribe GGUFs select mixed-script output through the itn slot,
++    // so transcribe_run_params::itn is a real control there.
++    if (m->hparams.noromanized_id >= 0 && m->hparams.itn_id >= 0) {
++        transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_ITN, true);
++    }
++
+     // Publish the input-length ceiling now that the encoder positional span
+     // and frontend rate are known (apply_family_invariants ran before the
+     // hparams were read). The encoder is the binding INPUT limit for canary.
+@@ -598,7 +604,48 @@ std::vector<int32_t> build_prompt_canary(const CanaryHParams & hp,
+ // build_prompt_canary2): nine task slots, plus the empty decoder-context
+ // marker on single-SP tokenizers.
+ int canary2_base_prompt_tokens(const CanaryHParams & hp) {
+-    return hp.tokenizer_single_sp ? 10 : 9;
++    return (hp.tokenizer_single_sp ? 10 : 9) + (hp.noromanized_id >= 0 ? 1 : 0);
++}
++
++// "ne-Latn" asks an Indic-Transcribe model for romanized output; the
++// language token is still the base code's.
++bool is_latn_request(const char * lang) {
++    if (lang == nullptr) {
++        return false;
++    }
++    const size_t n = std::strlen(lang);
++    return n > 5 && std::strcmp(lang + n - 5, "-Latn") == 0;
++}
++
++// Output-mode slots for this run. Stock canary: always <|noitn|>, no
++// romanized slot. Indic-Transcribe: the GGUF's default_mode, overridden by
++// transcribe_run_params::itn (ON = mixed, OFF = not mixed) and by a
++// "-Latn" language suffix (romanized).
++struct CanaryOutputMode {
++    bool itn       = false;
++    bool romanized = false;
++};
++
++CanaryOutputMode canary_output_mode(const CanaryHParams & hp, const transcribe_run_params * params) {
++    CanaryOutputMode m;
++    if (hp.noromanized_id < 0) {
++        return m;
++    }
++    m.itn       = hp.default_mode == "mixed";
++    m.romanized = hp.default_mode == "romanized";
++    if (params != nullptr) {
++        if (params->itn == TRANSCRIBE_ITN_MODE_ON) {
++            m.itn       = true;
++            m.romanized = false;
++        } else if (params->itn == TRANSCRIBE_ITN_MODE_OFF) {
++            m.itn = false;
++        }
++        if (is_latn_request(params->language)) {
++            m.itn       = false;
++            m.romanized = true;
++        }
++    }
++    return m;
+ }
+ 
+ // The decoder prompt is prefilled into the self-KV cache, so it must fit the
+@@ -634,7 +681,8 @@ std::vector<int32_t> build_prompt_canary2(const CanaryModel &   cm,
+                                           int                   tgt_lang_id,
+                                           const char * /*task*/,
+                                           bool                         pnc,
+-                                          const std::vector<int32_t> & prefix_ids) {
++                                          const std::vector<int32_t> & prefix_ids,
++                                          CanaryOutputMode             mode = {}) {
+     // canary2 prompt template:
+     //   <|startofcontext|> [decodercontext] <|startoftranscript|>
+     //   <|emo:?|> <|src_lang|> <|tgt_lang|> <|pnc|> <|itn|> <|timestamp|> <|diarize|>
+@@ -678,10 +726,19 @@ std::vector<int32_t> build_prompt_canary2(const CanaryModel &   cm,
+     }
+     ids.push_back(pnc_slot);
+ 
+-    if (hp.noitn_id < 0) {
++    const int itn_slot = mode.itn ? hp.itn_id : hp.noitn_id;
++    if (itn_slot < 0) {
+         return {};
+     }
+-    ids.push_back(hp.noitn_id);
++    ids.push_back(itn_slot);
++
++    if (hp.noromanized_id >= 0) {
++        const int rom_slot = mode.romanized ? hp.romanized_id : hp.noromanized_id;
++        if (rom_slot < 0) {
++            return {};
++        }
++        ids.push_back(rom_slot);
++    }
+ 
+     if (hp.notimestamp_id < 0) {
+         return {};
+@@ -737,6 +794,10 @@ int find_language_id(const CanaryHParams & hp, const char * lang) {
+     if (lang == nullptr) {
+         return -1;
+     }
++    if (hp.noromanized_id >= 0 && is_latn_request(lang)) {
++        const std::string base(lang, std::strlen(lang) - 5);
++        return find_language_id(hp, base.c_str());
++    }
+     for (size_t i = 0; i < hp.languages.size() && i < hp.language_ids.size(); ++i) {
+         if (hp.languages[i] == lang) {
+             return hp.language_ids[i];
+@@ -1007,7 +1068,8 @@ transcribe_status run(transcribe_session *          session,
+             st != TRANSCRIBE_OK) {
+             return st;
+         }
+-        prompt_ids = build_prompt_canary2(*cm, cm->hparams, src_id, tgt_id, task, pnc, prefix_ids);
++        prompt_ids = build_prompt_canary2(*cm, cm->hparams, src_id, tgt_id, task, pnc, prefix_ids,
++                                          canary_output_mode(cm->hparams, params));
+     } else if (cm->hparams.prompt_format == "canary") {
+         prompt_ids = build_prompt_canary(cm->hparams, src_id, tgt_id, task, pnc);
+     }
+@@ -1649,7 +1711,7 @@ transcribe_status run_batch(transcribe_session *          session,
+     }
+     std::vector<int32_t> prompt_ids;
+     if (hp.prompt_format == "canary2") {
+-        prompt_ids = build_prompt_canary2(*cm, hp, src_id, tgt_id, task, pnc, {});
++        prompt_ids = build_prompt_canary2(*cm, hp, src_id, tgt_id, task, pnc, {}, canary_output_mode(hp, params));
+     } else if (hp.prompt_format == "canary") {
+         prompt_ids = build_prompt_canary(hp, src_id, tgt_id, task, pnc);
+     }
+diff --git a/src/arch/canary/weights.cpp b/src/arch/canary/weights.cpp
+index bb3d18d..012b7b0 100644
+--- a/src/arch/canary/weights.cpp
++++ b/src/arch/canary/weights.cpp
+@@ -192,6 +192,21 @@ transcribe_status read_canary_hparams(const gguf_context * gguf, CanaryHParams &
+     if (auto st = opt_special("stt.canary.special.noitn_id", hp.noitn_id); st != TRANSCRIBE_OK) {
+         return st;
+     }
++    if (auto st = opt_special("stt.canary.special.romanized_id", hp.romanized_id); st != TRANSCRIBE_OK) {
++        return st;
++    }
++    if (auto st = opt_special("stt.canary.special.noromanized_id", hp.noromanized_id); st != TRANSCRIBE_OK) {
++        return st;
++    }
++    if (auto st = read_optional_string_kv(gguf, "stt.canary.default_mode", kFamilyTag, "native", hp.default_mode);
++        st != TRANSCRIBE_OK) {
++        return st;
++    }
++    if (hp.default_mode != "native" && hp.default_mode != "mixed" && hp.default_mode != "romanized") {
++        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: stt.canary.default_mode '%s' is not native, mixed or romanized",
++                kFamilyTag, hp.default_mode.c_str());
++        return TRANSCRIBE_ERR_GGUF;
++    }
+     if (auto st = opt_special("stt.canary.special.timestamp_id", hp.timestamp_id); st != TRANSCRIBE_OK) {
+         return st;
+     }
+diff --git a/src/arch/canary/weights.h b/src/arch/canary/weights.h
+index 979fe4a..401b880 100644
+--- a/src/arch/canary/weights.h
++++ b/src/arch/canary/weights.h
+@@ -75,6 +75,14 @@ struct CanaryHParams {
+     int32_t     nopnc_id             = -1;
+     int32_t     itn_id               = -1;
+     int32_t     noitn_id             = -1;
++    // Indic-Transcribe (Bodhan AI) canary2 variant: a tenth prompt slot
++    // after <|itn|> selects native vs romanized (Latin) output. Absent on
++    // stock canary GGUFs, which keep the nine-slot prompt.
++    int32_t     romanized_id         = -1;
++    int32_t     noromanized_id       = -1;
++    // Output mode used when the caller leaves itn at DEFAULT:
++    // "native" (noitn, noromanized), "mixed" (itn), "romanized".
++    std::string default_mode         = "native";
+     int32_t     timestamp_id         = -1;
+     int32_t     notimestamp_id       = -1;
+     int32_t     diarize_id           = -1;

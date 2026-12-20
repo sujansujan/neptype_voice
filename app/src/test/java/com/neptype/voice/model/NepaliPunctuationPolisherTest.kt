@@ -1,0 +1,90 @@
+package com.neptype.voice.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class NepaliPunctuationPolisherTest {
+
+    @Test
+    fun keepsNonQuestionsWithInterrogativeWordsAsStatementsOrExclamations() {
+        // Indirect statement with kaha
+        assertEquals(
+            "मलाई थाहा छैन, ऊ कहाँ गयो।",
+            NepaliPunctuationPolisher.polish("मलाई थाहा छैन, ऊ कहाँ गयो?", isRomanized = false)
+        )
+        assertEquals(
+            "Malai thaha chhaina u kaha gayo.",
+            NepaliPunctuationPolisher.polish("malai thaha chhaina u kaha gayo?", isRomanized = true)
+        )
+
+        // Causal clause with kina bhane
+        assertEquals(
+            "म आउन सकिनँ, किनभने म व्यस्त थिएँ।",
+            NepaliPunctuationPolisher.polish("म आउन सकिनँ, किनभने म व्यस्त थिएँ?", isRomanized = false)
+        )
+        assertEquals(
+            "Ma aauna sakina kina bhane ma busy thiye.",
+            NepaliPunctuationPolisher.polish("ma aauna sakina kina bhane ma busy thiye.", isRomanized = true)
+        )
+
+        // Exclamations with kati / kasto (NOT questions!)
+        assertEquals(
+            "आज कति राम्रो मौसम छ!",
+            NepaliPunctuationPolisher.polish("आज कति राम्रो मौसम छ?", isRomanized = false)
+        )
+        assertEquals(
+            "कस्तो मजा आयो आज!",
+            NepaliPunctuationPolisher.polish("कस्तो मजा आयो आज।", isRomanized = false)
+        )
+        assertEquals(
+            "Kati ramro chha!",
+            NepaliPunctuationPolisher.polish("kati ramro chha.", isRomanized = true)
+        )
+
+        // Plain declarative negation with hoina / haina (NOT a question!)
+        assertEquals(
+            "त्यो कुरा होइन, म घरमै थिएँ।",
+            NepaliPunctuationPolisher.polish("त्यो कुरा होइन, म घरमै थिएँ।", isRomanized = false)
+        )
+        assertEquals(
+            "Tyo kura hoina.",
+            NepaliPunctuationPolisher.polish("tyo kura hoina.", isRomanized = true)
+        )
+        assertEquals(
+            "Ma tyasto manchhe haina.",
+            NepaliPunctuationPolisher.polish("ma tyasto manchhe haina.", isRomanized = true)
+        )
+    }
+
+    @Test
+    fun upgradesUnmistakableConversationalNepaliQuestions() {
+        assertEquals(
+            "ओइ काली के गर्दै हो?",
+            NepaliPunctuationPolisher.polish("ओइ काली के गर्दै हो।", isRomanized = false)
+        )
+        assertEquals(
+            "ओइ काली खाना खाइस्?",
+            NepaliPunctuationPolisher.polish("ओइ काली खाना खाइस्।", isRomanized = false)
+        )
+        assertEquals(
+            "Ahi kali ke gardai ho? Khana khais?",
+            NepaliPunctuationPolisher.polish("ahi kali ke gardai ho. khana khais.", isRomanized = true)
+        )
+        assertEquals(
+            "Timi ghar janchhau ho ra?",
+            NepaliPunctuationPolisher.polish("timi ghar janchhau ho ra.", isRomanized = true)
+        )
+        assertEquals(
+            "तिमी आउँछौ कि नाइँ?",
+            NepaliPunctuationPolisher.polish("तिमी आउँछौ कि नाइँ।", isRomanized = false)
+        )
+    }
+
+    @Test
+    fun preservesNormalDevanagariStatements() {
+        assertEquals(
+            "बिल छ मसित, तर कोटेसन चाहिँ छैन।",
+            NepaliPunctuationPolisher.polish("बिल छ मसित, तर कोटेसन चाहिँ छैन।", isRomanized = false)
+        )
+    }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NepType Voice</string>
+    <string name="accessibility_service_label">NepType Voice Overlay</string>
+    <string name="accessibility_service_description">Detects when your keyboard is active to show the hold-to-talk floating overlay and inserts transcribed Nepali text directly into the focused input field. Audio is transcribed 100% offline on your device.</string>
+    <string name="tile_label">NepType Mic</string>
+    <string name="shortcut_summon_short">NepType Mic</string>
+    <string name="shortcut_summon_long">Summon NepType Voice Overlay</string>
+</resources>

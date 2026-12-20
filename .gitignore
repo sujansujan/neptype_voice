@@ -1,0 +1,21 @@
+# Build & Gradle outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Signing keys & secrets (NEVER commit!)
+keystore/
+*.jks
+*.keystore
+keystore.properties
+
+# Large binary GGUF weights (bundled in GitHub Release APK, not stored in Git history)
+*.gguf
+models/
+app/src/main/assets/models/*.gguf

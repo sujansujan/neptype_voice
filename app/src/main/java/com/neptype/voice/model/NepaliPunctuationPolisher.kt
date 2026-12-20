@@ -1,0 +1,144 @@
+package com.neptype.voice.model
+
+/**
+ * Grammar-aware Nepali punctuation polisher that runs after Cadence-Fast:
+ * 1. Demotes false-positive '?' on declarative/causal/exclamation clauses that contain
+ *    interrogative words (e.g. "मलाई थाहा छैन ऊ कहाँ गयो।", "आज कति राम्रो मौसम छ!",
+ *    "म आउन सकिनँ किनभने म व्यस्त थिएँ।", "त्यो कुरा होइन।").
+ * 2. Upgrades missed '?' on unmistakable conversational Nepali & Romanized question
+ *    constructions (tag endings like "हो र"/"ho ra"/"कि नाइँ", and direct 2nd-person
+ *    casual questions like "खाना खाइस्?"/"khana khais?"/"के गर्दै हो?").
+ * 3. Capitalizes sentence starts for Latin / Romanized text.
+ */
+object NepaliPunctuationPolisher {
+
+    // Clauses with these markers are indirect/causal statements, NOT direct questions.
+    private val nonQuestionGuardsDeva = Regex(
+        "(किनभने|थाहा\\s+छैन|थाहा\\s+भएन|थाहा\\s+थिएन|भनेर|जे\\s+भए\\s+पनि|जहाँ\\s+पनि|जति\\s+पनि|जस्तो\\s+लाग्छ)"
+    )
+    private val nonQuestionGuardsLatin = Regex(
+        "\\b(kina\\s+bhane|kinabhane|thaha\\s+chhaina|thaha\\s+bhayena|thaha\\s+thiyena|bhanera|je\\s+bhaye\\s+pani|jaha\\s+pani|jati\\s+pani|jasto\\s+lagchha)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Exclamatory intensifiers ("कति राम्रो", "कस्तो मजा", "kati ramro", "kasto maja") — never questions.
+    private val exclamationDeva = Regex(
+        "(कति|कस्तो)\\s+(राम्रो|धेरै|मजा|मज्जा|मिठो|मीठो|ठूलो|सानो|खुसी|दुःख|रमाइलो|अचम्म|गाहो|गाह्रो|सजिलो)"
+    )
+    private val exclamationLatin = Regex(
+        "\\b(kati|kasto)\\s+(ramro|dherai|maja|majja|mitho|thulo|sano|khusi|ramailo|achamma|gahro|sajilo)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Unmistakable Nepali question tag endings (clause-final)
+    private val tagQuestionEndDeva = Regex(
+        "(हो\\s+र|हैन\\s+र|होइन\\s+र|कि\\s+नाइँ|कि\\s+नाइ|कि\\s+क्या\\s+हो|कि\\s+होइन)\\s*[।.!?]?$"
+    )
+    private val tagQuestionEndLatin = Regex(
+        "\\b(ho\\s+ra|haina\\s+ra|hoina\\s+ra|ki\\s+nai|ki\\s+kya\\s+ho|ki\\s+hoina)\\s*[।.!?]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Unmistakable direct spoken Nepali question predicates (high precision, avoids declarative statements)
+    private val directQuestionDeva = Regex(
+        "(के\\s+गर्दै\\s+(हो|छौ|छस्|हुनुहुन्छ)|के\\s+भयो|के\\s+छ\\s+खबर|कस्तो\\s+छ\\s*$|कस्तो\\s+हुनुहुन्छ|कहाँ\\s+(जाँदै|गयौ|छौ|छस्|हुनुहुन्छ)|कति\\s+बजे\\s+.{0,24}(आउँछौ|भेट्ने|जाने|हो)|खाना\\s+(खाइस्|खायौ|खानुभयो)|चिया\\s+(खायौ|खाइस्|खानुभयो)|सञ्चै\\s+(छौ|छस्|हुनुहुन्छ)|ठीक\\s+(छौ|छस्|हुनुहुन्छ)|बुझ्यौ|पुग्यौ|आइपुग्यौ)\\s*[।.]?$"
+    )
+    private val directQuestionLatin = Regex(
+        "\\b(ke\\s+gardai\\s+(ho|chhau|chhas|hunuhunchha)|ke\\s+bhayo|ke\\s+chha\\s+khabar|kasto\\s+chha|kasto\\s+hunuhunchha|kaha\\s+(jadai|gayau|chhau|chhas|hunuhunchha)|kati\\s+baje\\s+\\S+(\\s+\\S+){0,2}|khana\\s+(khais|khayau|khanubhayo)|chiya\\s+(khayau|khais|khanubhayo)|sanchai\\s+(chhau|chhas|hunuhunchha)|thik\\s+(chhau|chhas|hunuhunchha)|bujhyau|pugyau|aaipugyau)\\s*[।.]?$",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun polish(input: String, isRomanized: Boolean): String {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return ""
+
+        // Split into sentence-like chunks while keeping their ending punctuation
+        val sentenceRegex = Regex("[^।.!?]+[।.!?]*")
+        val rebuilt = StringBuilder()
+
+        for (match in sentenceRegex.findAll(trimmed)) {
+            val rawSentence = match.value.trim()
+            if (rawSentence.isEmpty()) continue
+            val polished = polishSingleSentence(rawSentence, isRomanized)
+            if (rebuilt.isNotEmpty()) rebuilt.append(' ')
+            rebuilt.append(polished)
+        }
+
+        val result = rebuilt.toString().trim()
+        return if (isRomanized) capitalizeLatinSentences(result) else result
+    }
+
+    private fun polishSingleSentence(sentence: String, isRomanized: Boolean): String {
+        val endChar = sentence.lastOrNull()
+        val hasTerminal = endChar == '।' || endChar == '.' || endChar == '?' || endChar == '!'
+        val body = if (hasTerminal) sentence.dropLast(1).trimEnd() else sentence
+        val defaultStop = if (isRomanized || isPredominantlyLatin(body)) "." else "।"
+
+        val hasNonQuestionGuard = nonQuestionGuardsDeva.containsMatchIn(body) ||
+            nonQuestionGuardsLatin.containsMatchIn(body)
+        val isExclamation = exclamationDeva.containsMatchIn(body) ||
+            exclamationLatin.containsMatchIn(body)
+
+        // 1. Demote false-positive '?' on indirect/causal/exclamation clauses
+        if (endChar == '?') {
+            if (isExclamation) {
+                return "$body!"
+            }
+            if (hasNonQuestionGuard) {
+                return "$body$defaultStop"
+            }
+            return sentence
+        }
+
+        // 2. Do NOT upgrade to '?' if blocked by non-question guards or exclamation
+        if (hasNonQuestionGuard) {
+            return sentence
+        }
+        if (isExclamation) {
+            return if (hasTerminal) "$body!" else "$body!"
+        }
+
+        // 3. Upgrade unmistakable tag questions & direct conversational Nepali questions
+        val isStrongQuestion = tagQuestionEndDeva.containsMatchIn(body) ||
+            tagQuestionEndLatin.containsMatchIn(body) ||
+            directQuestionDeva.containsMatchIn(body) ||
+            directQuestionLatin.containsMatchIn(body)
+
+        if (isStrongQuestion && endChar != '!') {
+            return "$body?"
+        }
+
+        return sentence
+    }
+
+    private fun isPredominantlyLatin(text: String): Boolean {
+        var latin = 0
+        var deva = 0
+        for (ch in text) {
+            when {
+                ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
+                ch in '\u0900'..'\u097F' -> deva++
+            }
+        }
+        return latin > deva
+    }
+
+    private fun capitalizeLatinSentences(text: String): String {
+        val sb = StringBuilder(text.length)
+        var capNext = true
+        for (ch in text) {
+            if (capNext && ch in 'a'..'z') {
+                sb.append(ch.uppercaseChar())
+                capNext = false
+            } else {
+                sb.append(ch)
+                if (ch == '.' || ch == '?' || ch == '!') {
+                    capNext = true
+                } else if (!ch.isWhitespace() && ch != '"' && ch != '\'' && ch != '(') {
+                    capNext = false
+                }
+            }
+        }
+        return sb.toString()
+    }
+}
