@@ -91,6 +91,7 @@ class FloatingOverlayController(
     private var showCloseButton = false
     private var isTranscribing = false
     private var isHoldingMic = false
+    val isBusy: Boolean get() = isHoldingMic || isTranscribing
     private var isSlideCancelled = false
     private var micDownRawX = 0f
     private var activeTranscribeJob: Job? = null
@@ -149,6 +150,7 @@ class FloatingOverlayController(
             gravity = Gravity.TOP or Gravity.START
             x = startX
             y = startY
+            windowAnimations = 0
         }
 
         try {
@@ -190,6 +192,8 @@ class FloatingOverlayController(
         engine.onOverlayHidden()
 
         if (view != null) {
+            // Hide view immediately before removing so WindowManager never flashes an exit animation frame
+            view.visibility = View.GONE
             runCatching { windowManager.removeViewImmediate(view) }
         }
     }
@@ -199,28 +203,33 @@ class FloatingOverlayController(
      * the keyboard or suggestion strip, restoring the saved Y once the keyboard closes.
      */
     fun adjustForImeTop(imeTopY: Int) {
-        mainHandler.post {
-            val params = pillParams ?: return@post
-            val container = pillContainer ?: return@post
-            if (!isShowing) return@post
-
-            val pillH = container.height.takeIf { it > 0 } ?: dp(64)
-            if (imeTopY > 0) {
-                val maxAllowedY = (imeTopY - pillH - dp(10)).coerceAtLeast(dp(36))
-                if (params.y > maxAllowedY) {
-                    if (!imeNudged) {
-                        preNudgeY = params.y
-                        imeNudged = true
+        val apply = {
+            val params = pillParams
+            val container = pillContainer
+            if (params != null && container != null && isShowing) {
+                val pillH = container.height.takeIf { it > 0 } ?: dp(64)
+                if (imeTopY > 0) {
+                    val maxAllowedY = (imeTopY - pillH - dp(10)).coerceAtLeast(dp(36))
+                    if (params.y > maxAllowedY) {
+                        if (!imeNudged) {
+                            preNudgeY = params.y
+                            imeNudged = true
+                        }
+                        params.y = maxAllowedY
+                        runCatching { windowManager.updateViewLayout(container, params) }
                     }
-                    params.y = maxAllowedY
+                } else if (imeNudged && preNudgeY != Int.MIN_VALUE) {
+                    params.y = preNudgeY
+                    imeNudged = false
+                    preNudgeY = Int.MIN_VALUE
                     runCatching { windowManager.updateViewLayout(container, params) }
                 }
-            } else if (imeNudged && preNudgeY != Int.MIN_VALUE) {
-                params.y = preNudgeY
-                imeNudged = false
-                preNudgeY = Int.MIN_VALUE
-                runCatching { windowManager.updateViewLayout(container, params) }
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply()
+        } else {
+            mainHandler.post { apply() }
         }
     }
 
@@ -323,6 +332,7 @@ class FloatingOverlayController(
                 gravity = Gravity.TOP or Gravity.START
                 x = clampedX
                 y = clampedY
+                windowAnimations = 0
             }
             runCatching {
                 windowManager.addView(tv, params)
@@ -354,6 +364,7 @@ class FloatingOverlayController(
         hudHideRunnable = null
         val tv = hudView
         if (isHudAttached && tv != null) {
+            tv.visibility = View.GONE
             runCatching { windowManager.removeViewImmediate(tv) }
         }
         isHudAttached = false

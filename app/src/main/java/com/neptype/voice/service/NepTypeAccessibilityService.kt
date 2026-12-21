@@ -16,8 +16,9 @@ import com.neptype.voice.overlay.OverlayCoordinator
 /**
  * Primary NepType Voice service:
  * 1. Detects active soft keyboard (TYPE_INPUT_METHOD) via interactive windows.
- * 2. Shows the floating hold-to-talk overlay ONLY when the keyboard is active
- *    OR when brought forward via an App Intent / Quick Settings Tile.
+ * 2. Shows the floating hold-to-talk overlay INSTANTLY as soon as the keyboard begins
+ *    appearing (or via App Intent / Quick Settings Tile), and hides it INSTANTLY the
+ *    moment the keyboard starts closing — without waiting for animations.
  * 3. Inserts transcribed text directly into the focused input field.
  */
 class NepTypeAccessibilityService : AccessibilityService() {
@@ -26,7 +27,8 @@ class NepTypeAccessibilityService : AccessibilityService() {
     private var overlayController: FloatingOverlayController? = null
     private var keyboardActive = false
     private var lastImeTopY = -1
-    private var pendingHideRunnable: Runnable? = null
+    private var peakImeVisibleHeight = 0
+    private var isImeClosing = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -60,8 +62,6 @@ class NepTypeAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingHideRunnable = null
         overlayController?.destroy()
         overlayController = null
         OverlayCoordinator.setAccessibilityConnected(false)
@@ -98,43 +98,57 @@ class NepTypeAccessibilityService : AccessibilityService() {
     }
 
     private fun evaluateKeyboardState() {
-        val imeState = detectSoftKeyboardState()
-        val imePresent = imeState.visibleTopY > 0
-        if (imePresent == keyboardActive) {
-            if (imePresent) {
-                pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
-                pendingHideRunnable = null
-                if (imeState.visibleTopY != lastImeTopY) {
-                    lastImeTopY = imeState.visibleTopY
-                    overlayController?.adjustForImeTop(imeState.visibleTopY)
-                }
+        val dm = resources.displayMetrics
+        val openThresholdPx = (IME_OPEN_THRESHOLD_DP * dm.density).toInt()
+        val slideOffBottomPx = (IME_SLIDE_OFF_BOTTOM_DP * dm.density).toInt()
+        val collapsedHeightPx = (IME_COLLAPSED_HEIGHT_DP * dm.density).toInt()
+
+        val ime = detectSoftKeyboardState()
+
+        if (!ime.exists || ime.visibleHeight < openThresholdPx) {
+            isImeClosing = false
+            peakImeVisibleHeight = 0
+            if (keyboardActive && overlayController?.isBusy != true) {
+                hideKeyboardOverlayNow()
             }
             return
         }
 
-        if (imePresent) {
-            pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingHideRunnable = null
+        // Detect keyboard starting to slide down off the bottom edge OR collapsing below normal IME height
+        // (ignores normal emoji-bar <-> letter-keyboard height switches where bottom stays flush at screenHeight).
+        val slidingOffBottom = ime.offscreenBottomPx >= slideOffBottomPx
+        val collapsedInPlace = peakImeVisibleHeight >= collapsedHeightPx && ime.visibleHeight < collapsedHeightPx
+
+        if (keyboardActive) {
+            if (ime.visibleHeight > peakImeVisibleHeight) {
+                peakImeVisibleHeight = ime.visibleHeight
+            }
+            if ((slidingOffBottom || collapsedInPlace) && overlayController?.isBusy != true) {
+                isImeClosing = true
+                hideKeyboardOverlayNow()
+                return
+            }
+
+            if (ime.visibleTopY != lastImeTopY) {
+                lastImeTopY = ime.visibleTopY
+                overlayController?.adjustForImeTop(ime.visibleTopY)
+            }
+        } else {
+            if (isImeClosing) {
+                if (ime.visibleHeight > peakImeVisibleHeight && !slidingOffBottom) {
+                    isImeClosing = false
+                } else {
+                    peakImeVisibleHeight = ime.visibleHeight
+                    return
+                }
+            }
+
+            // Show IMMEDIATELY on the very first visible keyboard frame (>= 8dp) — zero wait for open animation!
             keyboardActive = true
-            lastImeTopY = imeState.visibleTopY
+            peakImeVisibleHeight = ime.visibleHeight
+            lastImeTopY = ime.visibleTopY
             OverlayCoordinator.setKeyboardActive(true)
             refreshOverlayVisibility()
-        } else {
-            pendingHideRunnable?.let { mainHandler.removeCallbacks(it) }
-            pendingHideRunnable = null
-            if (!imeState.imeWindowExists) {
-                // Keyboard window is completely gone -> hide immediately (0 ms delay)
-                hideKeyboardOverlayNow()
-            } else {
-                // Keyboard window is still animating/resizing -> tiny 20ms guard to avoid layout-switch flicker
-                val r = Runnable {
-                    if (detectSoftKeyboardState().visibleTopY <= 0 && keyboardActive) {
-                        hideKeyboardOverlayNow()
-                    }
-                }
-                pendingHideRunnable = r
-                mainHandler.postDelayed(r, KEYBOARD_HIDE_DEBOUNCE_MS)
-            }
         }
     }
 
@@ -147,38 +161,40 @@ class NepTypeAccessibilityService : AccessibilityService() {
     }
 
     private data class ImeWindowState(
-        val imeWindowExists: Boolean,
-        val visibleTopY: Int
+        val exists: Boolean,
+        val visibleTopY: Int,
+        val visibleHeight: Int,
+        val offscreenBottomPx: Int
     )
 
     private fun detectSoftKeyboardState(): ImeWindowState {
-        val winList = runCatching { windows }.getOrNull() ?: return ImeWindowState(false, -1)
-        val dm = resources.displayMetrics
-        val screenHeight = dm.heightPixels
-        val minVisibleHeight = (MIN_VISIBLE_IME_HEIGHT_DP * dm.density).toInt()
+        val winList = runCatching { windows }.getOrNull() ?: return ImeWindowState(false, -1, 0, 0)
+        val screenHeight = resources.displayMetrics.heightPixels
         val rect = Rect()
-        var foundImeWindow = false
         for (w in winList) {
             if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
-                foundImeWindow = true
                 w.getBoundsInScreen(rect)
-                // Measure actual ON-SCREEN visible height so the overlay hides as soon as
-                // the keyboard slides down rather than waiting for the full animation to end.
                 val visibleTop = rect.top.coerceAtLeast(0)
                 val visibleBottom = rect.bottom.coerceAtMost(screenHeight)
-                val visibleHeight = visibleBottom - visibleTop
-                if (visibleHeight >= minVisibleHeight && rect.width() > 0) {
-                    return ImeWindowState(imeWindowExists = true, visibleTopY = visibleTop)
-                }
+                val visibleHeight = (visibleBottom - visibleTop).coerceAtLeast(0)
+                val offscreenBottom = (rect.bottom - screenHeight).coerceAtLeast(0)
+                val valid = rect.width() > 0 && visibleHeight > 0
+                return ImeWindowState(
+                    exists = valid,
+                    visibleTopY = if (valid) visibleTop else -1,
+                    visibleHeight = visibleHeight,
+                    offscreenBottomPx = offscreenBottom
+                )
             }
         }
-        return ImeWindowState(imeWindowExists = foundImeWindow, visibleTopY = -1)
+        return ImeWindowState(exists = false, visibleTopY = -1, visibleHeight = 0, offscreenBottomPx = 0)
     }
 
     companion object {
         private const val TAG = "NepTypeA11y"
-        private const val KEYBOARD_HIDE_DEBOUNCE_MS = 20L
-        private const val MIN_VISIBLE_IME_HEIGHT_DP = 130
+        private const val IME_OPEN_THRESHOLD_DP = 8
+        private const val IME_SLIDE_OFF_BOTTOM_DP = 12
+        private const val IME_COLLAPSED_HEIGHT_DP = 150
 
         @Volatile
         var instance: NepTypeAccessibilityService? = null
