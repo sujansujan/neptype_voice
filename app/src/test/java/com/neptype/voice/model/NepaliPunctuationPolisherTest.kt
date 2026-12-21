@@ -87,4 +87,16 @@ class NepaliPunctuationPolisherTest {
             NepaliPunctuationPolisher.polish("बिल छ मसित, तर कोटेसन चाहिँ छैन।", isRomanized = false)
         )
     }
+
+    @Test
+    fun replacesDevanagariDandaWithFullStopInLatinMode() {
+        assertEquals(
+            "Ma ghar jandai chhu. Bholi bhetaula.",
+            NepaliPunctuationPolisher.polish("ma ghar jandai chhu। bholi bhetaula॥", isRomanized = true)
+        )
+        assertEquals(
+            "Thik chha.",
+            NepaliPunctuationPolisher.normalizeLatinStops("Thik chha ।")
+        )
+    }
 }

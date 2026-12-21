@@ -87,16 +87,22 @@ bool parse_byte_token(const std::string & s, uint8_t & out_byte) {
 }
 
 std::string normalize_label_for_latin(const std::string & label) {
-    if (label == "\xe0\xa5\xa4" || label == "\xe0\xa5\xa5") {  // । or ॥
-        return ".";
+    // Replace any Devanagari danda (। = E0 A5 A4) or double danda (॥ = E0 A5 A5) with ASCII '.'
+    std::string out;
+    out.reserve(label.size());
+    for (size_t i = 0; i < label.size();) {
+        if (i + 2 < label.size() &&
+            static_cast<unsigned char>(label[i]) == 0xE0 &&
+            static_cast<unsigned char>(label[i + 1]) == 0xA5 &&
+            (static_cast<unsigned char>(label[i + 2]) == 0xA4 || static_cast<unsigned char>(label[i + 2]) == 0xA5)) {
+            out.push_back('.');
+            i += 3;
+        } else {
+            out.push_back(label[i]);
+            ++i;
+        }
     }
-    if (label == "\xe0\xa5\xa4\"") {  // ।"
-        return ".\"";
-    }
-    if (label == "\"\xe0\xa5\xa4") {  // "।
-        return "\".";
-    }
-    return label;
+    return out;
 }
 
 std::string trim_and_tidy(const std::string & s) {

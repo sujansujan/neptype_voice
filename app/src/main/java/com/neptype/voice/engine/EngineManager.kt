@@ -209,6 +209,9 @@ class EngineManager(
                 if (shouldPunctuate && curSettings.smartNepaliPolisher) {
                     piece = NepaliPunctuationPolisher.polish(piece, isRomanized = latinOnly)
                 }
+                if (latinOnly) {
+                    piece = NepaliPunctuationPolisher.normalizeLatinStops(piece)
+                }
                 if (dictRules.isNotEmpty()) {
                     piece = DictionaryRepository.applyRules(piece, dictRules)
                 }
@@ -328,6 +331,9 @@ class EngineManager(
                 }
                 if (shouldPunctuate && curSettings.smartNepaliPolisher) {
                     piece = NepaliPunctuationPolisher.polish(piece, isRomanized = latinOnly)
+                }
+                if (latinOnly) {
+                    piece = NepaliPunctuationPolisher.normalizeLatinStops(piece)
                 }
                 if (dictRules.isNotEmpty()) {
                     piece = DictionaryRepository.applyRules(piece, dictRules)

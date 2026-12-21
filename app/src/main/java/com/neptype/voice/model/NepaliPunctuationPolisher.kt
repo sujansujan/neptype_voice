@@ -52,11 +52,14 @@ object NepaliPunctuationPolisher {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return ""
 
+        // In Latin/Romanized mode, always use ASCII full stop '.' instead of Devanagari danda (। / ॥).
+        val normalized = if (isRomanized) normalizeLatinStops(trimmed) else trimmed
+
         // Split into sentence-like chunks while keeping their ending punctuation
         val sentenceRegex = Regex("[^।.!?]+[।.!?]*")
         val rebuilt = StringBuilder()
 
-        for (match in sentenceRegex.findAll(trimmed)) {
+        for (match in sentenceRegex.findAll(normalized)) {
             val rawSentence = match.value.trim()
             if (rawSentence.isEmpty()) continue
             val polished = polishSingleSentence(rawSentence, isRomanized)
@@ -65,7 +68,15 @@ object NepaliPunctuationPolisher {
         }
 
         val result = rebuilt.toString().trim()
-        return if (isRomanized) capitalizeLatinSentences(result) else result
+        return if (isRomanized) capitalizeLatinSentences(normalizeLatinStops(result)) else result
+    }
+
+    fun normalizeLatinStops(text: String): String {
+        if (!text.contains('।') && !text.contains('॥')) return text
+        return text
+            .replace('॥', '.')
+            .replace('।', '.')
+            .replace(Regex("\\s+\\."), ".")
     }
 
     private fun polishSingleSentence(sentence: String, isRomanized: Boolean): String {
