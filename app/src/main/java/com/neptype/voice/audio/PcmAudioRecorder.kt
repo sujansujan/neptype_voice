@@ -11,12 +11,17 @@ import kotlin.math.sqrt
 /**
  * Captures 16 kHz mono 16-bit PCM directly into an in-memory FloatArray [-1.0, 1.0]
  * for zero-disk-I/O inference with transcribe.cpp.
+ *
+ * When [pauseSplitMs] > 0 and [onClauseReady] is provided, completed spoken clauses are
+ * sliced and emitted mid-recording whenever the user pauses, enabling background
+ * pipelined transcription while the user keeps holding the mic button.
  */
 class PcmAudioRecorder {
 
     data class CaptureResult(
         val pcm: FloatArray,
-        val durationMs: Long
+        val durationMs: Long,
+        val emittedClauseCount: Int = 0
     )
 
     private val isRecording = AtomicBoolean(false)
@@ -29,10 +34,15 @@ class PcmAudioRecorder {
     @Volatile
     private var capturedDurationMs: Long = 0L
 
+    @Volatile
+    private var emittedClauses: Int = 0
+
     @SuppressLint("MissingPermission")
     fun start(
         maxDurationMs: Long = DEFAULT_MAX_DURATION_MS,
+        pauseSplitMs: Int = 0,
         onLevelUpdate: (rmsNormalized: Float, elapsedMs: Long) -> Unit,
+        onClauseReady: ((clausePcm: FloatArray) -> Unit)? = null,
         onMaxDurationReached: () -> Unit
     ): Boolean {
         if (!isRecording.compareAndSet(false, true)) {
@@ -55,8 +65,10 @@ class PcmAudioRecorder {
         audioRecord = record
         capturedSamples = FloatArray(0)
         capturedDurationMs = 0L
+        emittedClauses = 0
 
         val maxSamples = ((maxDurationMs.coerceIn(5_000L, 120_000L) * SAMPLE_RATE) / 1000L).toInt()
+        val liveSplitEnabled = (pauseSplitMs >= 400 && onClauseReady != null)
 
         try {
             record.startRecording()
@@ -74,6 +86,12 @@ class PcmAudioRecorder {
             var totalSamples = 0
             val startMs = System.currentTimeMillis()
             var hitCap = false
+
+            // Live pause-pipelining state (50ms chunks)
+            var clauseStartChunkIdx = 0
+            var clauseSpeechMs = 0
+            var trailingSilenceMs = 0
+            var clausesEmittedLocal = 0
 
             try {
                 while (isRecording.get()) {
@@ -93,6 +111,33 @@ class PcmAudioRecorder {
                         val elapsed = System.currentTimeMillis() - startMs
                         onLevelUpdate(normalized, elapsed)
 
+                        if (liveSplitEnabled) {
+                            val chunkMs = (read * 1000) / SAMPLE_RATE
+                            if (rms >= LIVE_SPEECH_RMS_THRESHOLD) {
+                                clauseSpeechMs += chunkMs
+                                trailingSilenceMs = 0
+                            } else if (clauseSpeechMs > 0) {
+                                trailingSilenceMs += chunkMs
+                                if (clauseSpeechMs >= MIN_LIVE_CLAUSE_SPEECH_MS && trailingSilenceMs >= pauseSplitMs) {
+                                    // Keep ~150ms of natural tail padding on the emitted clause
+                                    val silenceChunks = (trailingSilenceMs / CHUNK_MS).coerceAtLeast(1)
+                                    val keepTailChunks = 3 // ~150ms
+                                    val trimBack = (silenceChunks - keepTailChunks).coerceAtLeast(0)
+                                    val endChunkIdx = (pcmList.size - trimBack).coerceAtLeast(clauseStartChunkIdx + 1)
+
+                                    val clauseFloats = sliceChunksToFloat(pcmList, clauseStartChunkIdx, endChunkIdx)
+                                    if (clauseFloats.size >= (SAMPLE_RATE * MIN_VALID_DURATION_MS) / 1000L) {
+                                        clausesEmittedLocal++
+                                        emittedClauses = clausesEmittedLocal
+                                        clauseStartChunkIdx = pcmList.size
+                                        clauseSpeechMs = 0
+                                        trailingSilenceMs = 0
+                                        runCatching { onClauseReady?.invoke(clauseFloats) }
+                                    }
+                                }
+                            }
+                        }
+
                         if (totalSamples >= maxSamples) {
                             hitCap = true
                             isRecording.set(false)
@@ -108,15 +153,16 @@ class PcmAudioRecorder {
                 runCatching { record.release() }
                 audioRecord = null
 
-                val floats = FloatArray(totalSamples)
-                var offset = 0
-                for (buf in pcmList) {
-                    for (s in buf) {
-                        floats[offset++] = s / 32768.0f
-                    }
+                // Only convert uncommitted tail samples when live clauses were already emitted
+                val tailFloats = sliceChunksToFloat(pcmList, clauseStartChunkIdx, pcmList.size)
+                capturedSamples = if (clausesEmittedLocal > 0 && clauseSpeechMs < 150) {
+                    // Remaining tail is pure trailing silence after the last emitted clause
+                    FloatArray(0)
+                } else {
+                    tailFloats
                 }
-                capturedSamples = floats
                 capturedDurationMs = (totalSamples * 1000L) / SAMPLE_RATE
+                emittedClauses = clausesEmittedLocal
 
                 if (hitCap) {
                     onMaxDurationReached()
@@ -137,7 +183,7 @@ class PcmAudioRecorder {
         if (t != null && t != Thread.currentThread()) {
             runCatching { t.join(1_500L) }
         }
-        return CaptureResult(capturedSamples, capturedDurationMs)
+        return CaptureResult(capturedSamples, capturedDurationMs, emittedClauses)
     }
 
     fun cancel() {
@@ -149,9 +195,29 @@ class PcmAudioRecorder {
         }
         capturedSamples = FloatArray(0)
         capturedDurationMs = 0L
+        emittedClauses = 0
     }
 
     val recording: Boolean get() = isRecording.get()
+
+    private fun sliceChunksToFloat(chunks: List<ShortArray>, fromIdx: Int, toIdx: Int): FloatArray {
+        val start = fromIdx.coerceIn(0, chunks.size)
+        val end = toIdx.coerceIn(start, chunks.size)
+        if (start >= end) return FloatArray(0)
+        var total = 0
+        for (i in start until end) {
+            total += chunks[i].size
+        }
+        val floats = FloatArray(total)
+        var offset = 0
+        for (i in start until end) {
+            val buf = chunks[i]
+            for (s in buf) {
+                floats[offset++] = s / 32768.0f
+            }
+        }
+        return floats
+    }
 
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(source: Int, bufferSize: Int): AudioRecord? {
@@ -175,5 +241,8 @@ class PcmAudioRecorder {
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         private const val CHUNK_SAMPLES = 800 // 50ms chunks for responsive level meter
+        private const val CHUNK_MS = 50
+        private const val LIVE_SPEECH_RMS_THRESHOLD = 0.018f
+        private const val MIN_LIVE_CLAUSE_SPEECH_MS = 450
     }
 }

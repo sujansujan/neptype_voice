@@ -45,6 +45,32 @@ enum class RamPolicy(val id: String, val label: String, val description: String,
     }
 }
 
+enum class ComputeBackend(val id: String, val nativeCode: Int, val label: String, val description: String) {
+    AUTO(
+        id = "auto",
+        nativeCode = 0,
+        label = "Auto (Fastest)",
+        description = "Picks fastest accelerator automatically (KleidiAI I8MM CPU on Mali/Dimensity, Vulkan GPU where faster)"
+    ),
+    VULKAN(
+        id = "vulkan",
+        nativeCode = 1,
+        label = "Vulkan GPU",
+        description = "Forces mobile Vulkan GPU offload (falls back to CPU if unsupported)"
+    ),
+    CPU(
+        id = "cpu",
+        nativeCode = 2,
+        label = "CPU (KleidiAI)",
+        description = "Runs on ARM64 prime cores with KleidiAI I8MM + 2D Q8_0 optimization"
+    );
+
+    companion object {
+        fun fromId(id: String?): ComputeBackend =
+            entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 enum class PunctuationSensitivity(val level: Int, val label: String, val description: String) {
     CONSERVATIVE(0, "Conservative", "Raw Cadence-Fast output with minimal punctuation"),
     BALANCED(1, "Balanced", "Recovers natural commas at clause boundaries without false '?' (Recommended)"),
@@ -69,6 +95,8 @@ data class AppSettings(
     val autoShowWithKeyboard: Boolean = true,
     val autoHideAfterIntentDictation: Boolean = false,
     val ramPolicy: RamPolicy = RamPolicy.IDLE_2_MIN,
+    val computeBackend: ComputeBackend = ComputeBackend.AUTO,
+    val livePausePipeline: Boolean = true,
     val cpuThreads: Int = 0,
     val useMmap: Boolean = true,
     val hapticsEnabled: Boolean = true,
@@ -100,6 +128,8 @@ class SettingsRepository(context: Context) {
         autoShowWithKeyboard = prefs.getBoolean(KEY_AUTO_SHOW_KEYBOARD, true),
         autoHideAfterIntentDictation = prefs.getBoolean(KEY_AUTO_HIDE_INTENT, false),
         ramPolicy = RamPolicy.fromId(prefs.getString(KEY_RAM_POLICY, null)),
+        computeBackend = ComputeBackend.fromId(prefs.getString(KEY_COMPUTE_BACKEND, null)),
+        livePausePipeline = prefs.getBoolean(KEY_LIVE_PIPELINE, true),
         cpuThreads = prefs.getInt(KEY_CPU_THREADS, 0),
         useMmap = prefs.getBoolean(KEY_USE_MMAP, true),
         hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
@@ -175,6 +205,16 @@ class SettingsRepository(context: Context) {
         _settings.value = _settings.value.copy(ramPolicy = policy)
     }
 
+    fun setComputeBackend(backend: ComputeBackend) {
+        prefs.edit().putString(KEY_COMPUTE_BACKEND, backend.id).apply()
+        _settings.value = _settings.value.copy(computeBackend = backend)
+    }
+
+    fun setLivePausePipeline(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LIVE_PIPELINE, enabled).apply()
+        _settings.value = _settings.value.copy(livePausePipeline = enabled)
+    }
+
     fun setCpuThreads(threads: Int) {
         val clamped = threads.coerceIn(0, 12)
         prefs.edit().putInt(KEY_CPU_THREADS, clamped).apply()
@@ -220,6 +260,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_AUTO_SHOW_KEYBOARD = "auto_show_keyboard"
         private const val KEY_AUTO_HIDE_INTENT = "auto_hide_intent"
         private const val KEY_RAM_POLICY = "ram_policy"
+        private const val KEY_COMPUTE_BACKEND = "compute_backend"
+        private const val KEY_LIVE_PIPELINE = "live_pause_pipeline"
         private const val KEY_CPU_THREADS = "cpu_threads"
         private const val KEY_USE_MMAP = "use_mmap"
         private const val KEY_HAPTICS = "haptics_enabled"

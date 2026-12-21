@@ -106,6 +106,7 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.neptype.voice.data.ComputeBackend
 import com.neptype.voice.data.PunctuationSensitivity
 import com.neptype.voice.data.RamPolicy
 import com.neptype.voice.data.TranscriptEntry
@@ -890,6 +891,47 @@ private fun NepTypeAppRoot() {
                                         selected = settings.pauseSplitMs == ms,
                                         onClick = { app.settingsRepository.setPauseSplitMs(ms) },
                                         label = { Text(label, fontSize = 12.sp) },
+                                        colors = flagChipColors()
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+                            SettingToggleRow(
+                                title = "Live pause-pipelined dictation",
+                                subtitle = "Transcribes completed sentences during pauses while you keep holding the mic",
+                                checked = settings.livePausePipeline,
+                                onCheckedChange = { app.settingsRepository.setLivePausePipeline(it) }
+                            )
+
+                            HorizontalDivider(
+                                color = NepalPalette.HimalayanBorder.copy(alpha = 0.45f),
+                                modifier = Modifier.padding(vertical = 10.dp)
+                            )
+                            Text("Compute Backend (GPU / CPU)", color = NepalPalette.SnowWhite, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            val gpuName = remember { app.engineManager.detectedGpuName }
+                            Text(
+                                text = if (gpuName.isNotBlank()) {
+                                    "Detected GPU: $gpuName · ${settings.computeBackend.description}"
+                                } else {
+                                    "No Vulkan GPU detected · using optimized ARM64 CPU"
+                                },
+                                color = NepalPalette.IceSlate,
+                                fontSize = 11.5.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ComputeBackend.entries.forEach { backend ->
+                                    FilterChip(
+                                        selected = settings.computeBackend == backend,
+                                        onClick = {
+                                            app.settingsRepository.setComputeBackend(backend)
+                                            app.engineManager.unloadAsync()
+                                        },
+                                        label = { Text(backend.label, fontSize = 12.sp) },
                                         colors = flagChipColors()
                                     )
                                 }

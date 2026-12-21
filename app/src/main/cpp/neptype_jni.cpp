@@ -3,6 +3,7 @@
 
 #include "transcribe.h"
 #include "cadence_punct.h"
+#include "ggml-backend.h"
 
 #include <atomic>
 #include <cstdint>
@@ -160,13 +161,33 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeGetLastError(JNIEnv *
     return utf8_to_jstring(env, get_last_error().c_str());
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeGetGpuInfo(JNIEnv * env, jobject /*thiz*/) {
+#if defined(NEPTYPE_HAS_VULKAN)
+    const size_t n = ggml_backend_dev_count();
+    for (size_t i = 0; i < n; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (dev == nullptr) continue;
+        const auto dtype = ggml_backend_dev_type(dev);
+        if (dtype == GGML_BACKEND_DEVICE_TYPE_GPU || dtype == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            const char * desc = ggml_backend_dev_description(dev);
+            const char * name = ggml_backend_dev_name(dev);
+            std::string info = (desc != nullptr && desc[0] != '\0') ? desc : (name != nullptr ? name : "Vulkan GPU");
+            return utf8_to_jstring(env, info.c_str());
+        }
+    }
+#endif
+    return utf8_to_jstring(env, "");
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeLoadModel(
     JNIEnv * env,
     jobject /*thiz*/,
     jstring jModelPath,
     jint threads,
-    jboolean useMmap) {
+    jboolean useMmap,
+    jint backendMode) {
 
     std::string model_path = jstring_to_utf8(env, jModelPath);
     if (model_path.empty()) {
@@ -174,33 +195,110 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeLoadModel(
         return 0;
     }
 
-    struct transcribe_model_load_params lp;
-    transcribe_model_load_params_init(&lp);
-    lp.backend = TRANSCRIBE_BACKEND_CPU;
-    lp.no_mmap = (useMmap == JNI_FALSE);
+    // backendMode: 0 = AUTO (Vulkan GPU -> CPU fallback), 1 = VULKAN (GPU -> CPU fallback), 2 = CPU only
+    const bool allow_gpu = (backendMode != 2);
 
-    transcribe_model * model = nullptr;
-    const transcribe_status load_st = transcribe_model_load_file(model_path.c_str(), &lp, &model);
-    if (load_st != TRANSCRIBE_OK || model == nullptr) {
-        std::string err = std::string("Model load failed: ") + transcribe_status_string(load_st);
-        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "%s (%s)", err.c_str(), model_path.c_str());
-        set_last_error(err);
-        return 0;
+    auto try_load_with_backend = [&](transcribe_backend_request req, transcribe_model ** out_model, transcribe_session ** out_session) -> transcribe_status {
+        struct transcribe_model_load_params lp;
+        transcribe_model_load_params_init(&lp);
+        lp.backend = req;
+        lp.no_mmap = (useMmap == JNI_FALSE);
+
+        transcribe_model * m = nullptr;
+        const transcribe_status lst = transcribe_model_load_file(model_path.c_str(), &lp, &m);
+        if (lst != TRANSCRIBE_OK || m == nullptr) {
+            return lst != TRANSCRIBE_OK ? lst : TRANSCRIBE_ERR_BACKEND;
+        }
+
+        struct transcribe_session_params sp;
+        transcribe_session_params_init(&sp);
+        sp.n_threads = static_cast<int>(threads);
+        sp.kv_type   = TRANSCRIBE_KV_TYPE_F16;
+        // Right-size decoder KV cache (384 tokens -> ~39 MB instead of 105 MB) while preserving full 400s encoder limit
+        sp.n_ctx     = 384;
+
+        transcribe_session * s = nullptr;
+        const transcribe_status sst = transcribe_session_init(m, &sp, &s);
+        if (sst != TRANSCRIBE_OK || s == nullptr) {
+            transcribe_model_free(m);
+            return sst != TRANSCRIBE_OK ? sst : TRANSCRIBE_ERR_BACKEND;
+        }
+
+        *out_model   = m;
+        *out_session = s;
+        return TRANSCRIBE_OK;
+    };
+
+    transcribe_model *   model   = nullptr;
+    transcribe_session * session = nullptr;
+    transcribe_status    st      = TRANSCRIBE_ERR_BACKEND;
+
+#if defined(NEPTYPE_HAS_VULKAN)
+    auto gpu_prefers_kleidiai_cpu = []() -> bool {
+        // ARM Mali / Immortalis GPUs lack INT8 cooperative-matrix tensor cores in Vulkan,
+        // so ARMv9 KleidiAI I8MM CPU runs ~4-5x faster (~0.49s vs ~2.36s on Dimensity 9400).
+        // Under AUTO, prefer KleidiAI CPU on Mali when CPU_KLEIDIAI is available; explicit
+        // VULKAN selection still honors Vulkan GPU.
+        bool is_mali = false;
+        bool has_kleidiai = false;
+        const size_t n = ggml_backend_dev_count();
+        for (size_t i = 0; i < n; ++i) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (dev == nullptr) continue;
+            const auto dtype = ggml_backend_dev_type(dev);
+            if (dtype == GGML_BACKEND_DEVICE_TYPE_GPU || dtype == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                const char * desc = ggml_backend_dev_description(dev);
+                if (desc != nullptr && (std::strstr(desc, "Mali") != nullptr || std::strstr(desc, "Immortalis") != nullptr)) {
+                    is_mali = true;
+                }
+            } else if (dtype == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+                using get_extra_bufts_fn = ggml_backend_buffer_type_t * (*)(ggml_backend_dev_t);
+                auto fn = reg ? reinterpret_cast<get_extra_bufts_fn>(
+                    ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts")) : nullptr;
+                ggml_backend_buffer_type_t * bufts = fn ? fn(dev) : nullptr;
+                if (bufts != nullptr) {
+                    for (size_t j = 0; bufts[j] != nullptr; ++j) {
+                        const char * bname = ggml_backend_buft_name(bufts[j]);
+                        if (bname != nullptr && std::strcmp(bname, "CPU_KLEIDIAI") == 0) {
+                            has_kleidiai = true;
+                        }
+                    }
+                }
+            }
+        }
+        return is_mali && has_kleidiai;
+    };
+
+    const bool try_gpu = allow_gpu && !(backendMode == 0 && gpu_prefers_kleidiai_cpu());
+    if (try_gpu) {
+        const transcribe_backend_request req =
+            (backendMode == 1) ? TRANSCRIBE_BACKEND_VULKAN : TRANSCRIBE_BACKEND_AUTO;
+        st = try_load_with_backend(req, &model, &session);
+        if (st != TRANSCRIBE_OK) {
+            __android_log_print(
+                ANDROID_LOG_WARN,
+                kLogTag,
+                "GPU/Auto backend load failed (%s); falling back safely to CPU",
+                transcribe_status_string(st));
+        }
+    } else if (backendMode == 0 && allow_gpu) {
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            kLogTag,
+            "Auto backend: ARM Mali GPU + KleidiAI I8MM CPU detected -> selecting KleidiAI CPU (faster)");
+    }
+#else
+    (void) allow_gpu;
+#endif
+
+    if (st != TRANSCRIBE_OK || model == nullptr || session == nullptr) {
+        st = try_load_with_backend(TRANSCRIBE_BACKEND_CPU, &model, &session);
     }
 
-    struct transcribe_session_params sp;
-    transcribe_session_params_init(&sp);
-    sp.n_threads = static_cast<int>(threads);
-    sp.kv_type   = TRANSCRIBE_KV_TYPE_F16;
-    // Right-size decoder KV cache (384 tokens -> ~39 MB instead of 105 MB) while preserving full 400s encoder limit
-    sp.n_ctx     = 384;
-
-    transcribe_session * session = nullptr;
-    const transcribe_status sess_st = transcribe_session_init(model, &sp, &session);
-    if (sess_st != TRANSCRIBE_OK || session == nullptr) {
-        std::string err = std::string("Session init failed: ") + transcribe_status_string(sess_st);
-        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "%s", err.c_str());
-        transcribe_model_free(model);
+    if (st != TRANSCRIBE_OK || model == nullptr || session == nullptr) {
+        std::string err = std::string("Model load failed: ") + transcribe_status_string(st);
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "%s (%s)", err.c_str(), model_path.c_str());
         set_last_error(err);
         return 0;
     }
@@ -237,8 +335,8 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeLoadModel(
         transcribe_model_arch_string(model),
         transcribe_model_variant_string(model),
         transcribe_model_backend(model),
-        sp.n_threads,
-        sp.n_ctx,
+        static_cast<int>(threads),
+        384,
         static_cast<double>(handle->load_ms),
         static_cast<long long>(handle->max_audio_ms));
 

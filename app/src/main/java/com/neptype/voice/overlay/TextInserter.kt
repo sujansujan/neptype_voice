@@ -23,7 +23,7 @@ data class InsertResult(
 object TextInserter {
 
     private const val TAG = "NepTypeTextInserter"
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     fun insertText(
         service: AccessibilityService?,
@@ -103,10 +103,31 @@ object TextInserter {
         }
 
         val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
-        val existing = if (showingHint) "" else (node.text?.toString() ?: "")
-
+        val rawText = node.text?.toString() ?: ""
+        val hintText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() else null
         val rawStart = node.textSelectionStart
         val rawEnd = node.textSelectionEnd
+
+        Log.d(
+            TAG,
+            "tryDirectSetText pkg=${node.packageName} text='$rawText' hint='$hintText' " +
+                "showingHint=$showingHint sel=$rawStart..$rawEnd"
+        )
+
+        val resolved = resolveExistingText(
+            rawText = rawText,
+            hintText = hintText,
+            isShowingHint = showingHint,
+            selStart = rawStart,
+            selEnd = rawEnd
+        )
+        if (resolved.preferPasteFallback) {
+            // Ambiguous placeholder-like text with an active cursor: let ACTION_PASTE insert
+            // into the real Editable buffer so hints are never copied while real text is preserved.
+            return false
+        }
+        val existing = resolved.text
+
         val selStart = if (rawStart in 0..existing.length) rawStart else existing.length
         val selEnd = if (rawEnd in selStart..existing.length) rawEnd else selStart
 
@@ -184,4 +205,56 @@ object TextInserter {
         }
         return pasted
     }
+
+    internal data class ExistingTextResolution(
+        val text: String,
+        val preferPasteFallback: Boolean = false
+    )
+
+    internal fun resolveExistingText(
+        rawText: String,
+        hintText: String?,
+        isShowingHint: Boolean,
+        selStart: Int,
+        selEnd: Int
+    ): ExistingTextResolution {
+        if (rawText.isEmpty() || isShowingHint) {
+            return ExistingTextResolution("")
+        }
+        // Many custom EditTexts (notably WhatsApp's MentionableEntry) expose placeholder text
+        // in both node.text and node.hintText while leaving isShowingHintText = false.
+        if (!hintText.isNullOrEmpty() && rawText == hintText) {
+            return ExistingTextResolution("")
+        }
+        val trimmedLower = rawText.trim().lowercase()
+        val looksLikePlaceholder = trimmedLower in KNOWN_PLACEHOLDERS
+        if (looksLikePlaceholder) {
+            // Unset selection (-1..-1) or cursor at 0 on a known chat placeholder is always hint text.
+            if (selStart <= 0 && selEnd <= 0) {
+                return ExistingTextResolution("")
+            }
+            // If cursor is past 0 and hintText was null, prefer ACTION_PASTE so the app's real
+            // Editable buffer decides without ever prepending a phantom hint word.
+            return ExistingTextResolution(rawText, preferPasteFallback = true)
+        }
+        return ExistingTextResolution(rawText)
+    }
+
+    private val KNOWN_PLACEHOLDERS = setOf(
+        "message",
+        "message…",
+        "message...",
+        "type a message",
+        "write a message",
+        "send a message",
+        "add a caption",
+        "add a caption…",
+        "add a comment",
+        "add a comment…",
+        "add a comment...",
+        "reply",
+        "reply…",
+        "search",
+        "search…"
+    )
 }

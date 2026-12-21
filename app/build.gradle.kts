@@ -22,8 +22,8 @@ android {
         applicationId = "com.neptype.voice"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -33,8 +33,7 @@ android {
 
         externalNativeBuild {
             cmake {
-                cppFlags += listOf("-std=c++17", "-O3")
-                arguments += listOf(
+                val extraArgs = mutableListOf(
                     "-DANDROID_STL=c++_shared",
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DTRANSCRIBE_BUILD_TESTS=OFF",
@@ -46,8 +45,26 @@ android {
                     "-DGGML_NATIVE=OFF",
                     "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16",
                     "-DGGML_CPU_REPACK=ON",
+                    "-DGGML_CPU_KLEIDIAI=ON",
                     "-DGGML_LLAMAFILE=ON"
                 )
+                val vhppProp = (project.findProperty("neptype.vulkanHppDir") as? String)
+                    ?: System.getenv("NEPTYPE_VULKAN_HPP_DIR")
+                if (!vhppProp.isNullOrBlank()) {
+                    extraArgs += "-DNEPTYPE_VULKAN_HPP_DIR=$vhppProp"
+                }
+                val hostCcProp = (project.findProperty("neptype.hostCc") as? String)
+                    ?: System.getenv("NEPTYPE_HOST_CC")
+                if (!hostCcProp.isNullOrBlank()) {
+                    extraArgs += "-DNEPTYPE_HOST_CC=$hostCcProp"
+                }
+                val hostCxxProp = (project.findProperty("neptype.hostCxx") as? String)
+                    ?: System.getenv("NEPTYPE_HOST_CXX")
+                if (!hostCxxProp.isNullOrBlank()) {
+                    extraArgs += "-DNEPTYPE_HOST_CXX=$hostCxxProp"
+                }
+                cppFlags += listOf("-std=c++17", "-O3")
+                arguments += extraArgs
             }
         }
     }

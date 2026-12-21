@@ -2,7 +2,7 @@
 
 **100% offline Nepali voice typing for Android** — a lightweight, Nepali-flag-inspired floating hold-to-talk overlay powered by **Indic-Transcribe-Flex** (`transcribe.cpp` + `ggml`) and **AI4Bharat Cadence-Fast** automatic punctuation restoration.
 
-No cloud servers, no subscriptions, no typing latency — everything runs locally on your phone's ARM64 CPU with hardware `ARMv8.2+ dotprod + FP16` acceleration and big.LITTLE performance-core scheduling.
+No cloud servers, no subscriptions, no typing latency — everything runs locally on your phone with **ARM KleidiAI (`I8MM` / `dotprod`) + Vulkan mobile GPU acceleration**, prime-core scheduling, and live pause-pipelined dictation.
 
 ---
 
@@ -15,10 +15,15 @@ No cloud servers, no subscriptions, no typing latency — everything runs locall
 - **Automatic Punctuation Included Out of the Box:**
   - Release APKs bundle **`cadence-fast-q8_0.gguf`** (AI4Bharat Cadence-Fast Gemma-3-270M, ~282 MB, zero-copy `mmap`, ~20–30 ms per sentence) so punctuation (`।`, `?`, `,`, `.`, `!`) works immediately with no extra download.
   - Tunable **Punctuation Sensitivity** (`Conservative` / `Balanced` / `Expressive`), **Silence-Pause Clause Splitting** (`Off` / `500 ms` / `650 ms` / `900 ms`), and a grammar-aware **Nepali Polisher** that avoids false `?` marks on statements/exclamations containing `के/कहाँ/कति/कस्तो/किन/होइन`.
+- **High-Speed Offline Engine (v1.1.0):**
+  - **ARM KleidiAI (`I8MM` / `SMMLA`)** runtime-dispatched weight repacking (4-thread parallel load) — cuts 3-second Conformer encoding to **~155–210 ms** on modern ARMv9 flagships while staying 100% compatible with older ARMv8.2 phones.
+  - **2-D `Q8_0` Pointwise-Conv Optimization**: eliminates `transcribe.cpp`'s 403 MB `F16 → F32` CPU expansion at load time, saving **~296 MB RAM** on the stock Hugging Face GGUF.
+  - **Vulkan 1.3 Mobile GPU Backend** with **`Auto (Fastest)`** routing (automatically picks KleidiAI `I8MM` CPU on Mali/Immortalis GPUs or Vulkan GPU where faster, plus manual `Vulkan GPU` / `CPU` toggle in **Setup**).
+  - **Live Pause-Pipelined Dictation & KV Cache Reuse**: transcribes completed sentences in the background while you pause mid-hold so text pops in almost instantly on release.
 - **Smart Floating Overlay & Mobile QoL:**
   - Appears **only when your keyboard is active** (auto-nudges cleanly above the keyboard so it never covers your suggestion bar) **or when summoned via App Intent, Quick Settings Tile, or Home Shortcut**.
   - **Hold-to-talk** with live 12-ray Surya amplitude halo, haptic feedback, **slide-left to cancel**, tap-to-abort while transcribing, and automatic **audio focus** (pauses music/videos while holding the mic and resumes on release).
-  - **Verified direct text insertion** at the cursor (with automatic clipboard-paste + clipboard-restore fallback for WebViews/rich editors).
+  - **Verified direct text insertion** at the cursor (with smart placeholder-hint filtering for WhatsApp/chat boxes + automatic clipboard-paste & clipboard-restore fallback).
   - **Personal Dictionary** to auto-replace names, places, slang, or recurring misheard terms.
   - **Android 15/16/17 16 KB page-size compliant** (`arm64-v8a`).
 
@@ -95,7 +100,7 @@ adb shell am broadcast -a com.neptype.voice.ACTION_TOGGLE_OVERLAY -n com.neptype
 git clone --recursive https://github.com/sujansujan/neptype_voice.git
 cd neptype_voice
 
-# 1. Apply the Indic-Transcribe-Flex 10-slot Canary prompt patch to third_party/transcribe.cpp
+# 1. Apply the Indic-Transcribe-Flex + KleidiAI + Vulkan patches to third_party/transcribe.cpp
 .\scripts\setup-third-party.ps1
 
 # 2. (Optional) Convert ai4bharat/Cadence-Fast into app/src/main/assets/models/cadence-fast-q8_0.gguf
@@ -103,6 +108,8 @@ cd neptype_voice
 python .\scripts\convert_cadence_gguf.py --src path\to\cadence_src --out .\app\src\main\assets\models\cadence-fast-q8_0.gguf
 
 # 3. Run unit tests and build arm64-v8a APK
+# (Optional: set NEPTYPE_VULKAN_HPP_DIR + NEPTYPE_HOST_CC + NEPTYPE_HOST_CXX to bundle Vulkan GPU support;
+#  otherwise CMake builds cleanly with ARM KleidiAI CPU acceleration.)
 .\gradlew.bat testDebugUnitTest assembleRelease
 ```
 

@@ -46,7 +46,8 @@ object NativeTranscribeEngine {
     external fun nativeInitLogging()
     external fun nativeVersion(): String
     external fun nativeGetLastError(): String
-    external fun nativeLoadModel(modelPath: String, threads: Int, useMmap: Boolean): Long
+    external fun nativeGetGpuInfo(): String
+    external fun nativeLoadModel(modelPath: String, threads: Int, useMmap: Boolean, backendMode: Int): Long
     external fun nativeGetModelInfo(handle: Long): NativeModelInfo?
     external fun nativeTranscribe(
         handle: Long,

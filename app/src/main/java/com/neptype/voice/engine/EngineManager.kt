@@ -3,6 +3,7 @@ package com.neptype.voice.engine
 import android.content.Context
 import android.util.Log
 import com.neptype.voice.audio.AudioClauseSplitter
+import com.neptype.voice.data.ComputeBackend
 import com.neptype.voice.data.DictionaryRepository
 import com.neptype.voice.data.RamPolicy
 import com.neptype.voice.data.SettingsRepository
@@ -54,7 +55,12 @@ class EngineManager(
     private var loadedModelPath: String = ""
     private var loadedThreads: Int = -1
     private var loadedUseMmap: Boolean = true
+    private var loadedBackend: ComputeBackend = ComputeBackend.AUTO
     private var cachedInfo: NativeModelInfo? = null
+
+    val detectedGpuName: String by lazy {
+        runCatching { NativeTranscribeEngine.nativeGetGpuInfo().trim() }.getOrDefault("")
+    }
 
     @Volatile
     private var punctuatorHandle: Long = 0L
@@ -107,6 +113,125 @@ class EngineManager(
         val h = nativeHandle
         if (h != 0L) {
             NativeTranscribeEngine.nativeRequestAbort(h)
+        }
+    }
+
+    /**
+     * Transcribes a single pre-sliced spoken clause (used by live pause-pipelined dictation
+     * while the user is still holding the mic). Does not trigger idle-unload between clauses;
+     * call [finishPipelinedSession] once the full dictation finishes or cancels.
+     */
+    suspend fun transcribeClause(pcm: FloatArray, mode: NepaliMode): TranscriptionOutcome = withContext(Dispatchers.IO) {
+        val audioDurationMs = (pcm.size * 1000L) / 16_000L
+        opMutex.withLock {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+
+            val loadResult = ensureLoadedLocked()
+            if (loadResult.isFailure) {
+                val msg = loadResult.exceptionOrNull()?.message ?: "Model failed to load"
+                return@withLock TranscriptionOutcome(
+                    text = "",
+                    mode = mode,
+                    audioDurationMs = audioDurationMs,
+                    inferenceMs = 0L,
+                    wasTruncated = false,
+                    errorMessage = msg
+                )
+            }
+
+            val curSettings = settings.current
+            // Trim leading/trailing silence only (pauseSplitMs = 0 since already sliced on pause)
+            val trimmed = AudioClauseSplitter.splitAndTrim(pcm, pauseSplitMs = 0).firstOrNull() ?: pcm
+            if (trimmed.size < (16_000 * 200) / 1000) {
+                return@withLock TranscriptionOutcome(
+                    text = "",
+                    mode = mode,
+                    audioDurationMs = audioDurationMs,
+                    inferenceMs = 0L,
+                    wasTruncated = false
+                )
+            }
+
+            val startNs = System.nanoTime()
+            val shouldPunctuate = curSettings.punctuationEnabled &&
+                (mode != NepaliMode.ROMANIZED || curSettings.punctuateRomanized)
+            val punctReady = shouldPunctuate && ensurePunctuatorLoadedLocked()
+            val latinOnly = (mode == NepaliMode.ROMANIZED)
+            val sensitivity = curSettings.punctuationSensitivity.level
+
+            val nativeRes = NativeTranscribeEngine.nativeTranscribe(
+                handle = nativeHandle,
+                pcm = trimmed,
+                language = mode.languageCode,
+                itnMode = mode.itnMode
+            )
+
+            if (nativeRes.isAborted) {
+                return@withLock TranscriptionOutcome(
+                    text = "",
+                    mode = mode,
+                    audioDurationMs = audioDurationMs,
+                    inferenceMs = (System.nanoTime() - startNs) / 1_000_000L,
+                    wasTruncated = false,
+                    aborted = true
+                )
+            }
+
+            if (!nativeRes.isUsable) {
+                return@withLock TranscriptionOutcome(
+                    text = "",
+                    mode = mode,
+                    audioDurationMs = audioDurationMs,
+                    inferenceMs = (System.nanoTime() - startNs) / 1_000_000L,
+                    wasTruncated = false,
+                    errorMessage = nativeRes.statusMessage.ifBlank { "Transcription error (${nativeRes.statusCode})" }
+                )
+            }
+
+            var piece = nativeRes.text.trim()
+            if (piece.isNotEmpty()) {
+                if (mode.applyRomanizedCleaner && curSettings.cleanRomanized) {
+                    piece = RomanizedNepaliCleaner.clean(piece)
+                }
+                val dictRules = dictionary.current
+                if (dictRules.isNotEmpty()) {
+                    piece = DictionaryRepository.applyRules(piece, dictRules)
+                }
+                if (punctReady) {
+                    piece = NativeTranscribeEngine.nativePunctuate(
+                        handle = punctuatorHandle,
+                        text = piece,
+                        latinOnly = latinOnly,
+                        sensitivity = sensitivity
+                    ).trim()
+                }
+                if (shouldPunctuate && curSettings.smartNepaliPolisher) {
+                    piece = NepaliPunctuationPolisher.polish(piece, isRomanized = latinOnly)
+                }
+                if (dictRules.isNotEmpty()) {
+                    piece = DictionaryRepository.applyRules(piece, dictRules)
+                }
+            }
+
+            TranscriptionOutcome(
+                text = piece,
+                mode = mode,
+                audioDurationMs = audioDurationMs,
+                inferenceMs = (System.nanoTime() - startNs) / 1_000_000L,
+                wasTruncated = nativeRes.wasTruncated
+            )
+        }
+    }
+
+    suspend fun finishPipelinedSession() = withContext(Dispatchers.IO) {
+        opMutex.withLock {
+            refreshReadyStateLocked()
+            if (settings.current.ramPolicy == RamPolicy.UNLOAD_IMMEDIATELY) {
+                unloadLocked()
+            } else {
+                scheduleIdleUnloadIfNeeded()
+            }
         }
     }
 
@@ -291,7 +416,8 @@ class EngineManager(
         val needsReload = nativeHandle == 0L ||
             loadedModelPath != modelFile.absolutePath ||
             loadedThreads != effectiveThreads ||
-            loadedUseMmap != currentSettings.useMmap
+            loadedUseMmap != currentSettings.useMmap ||
+            loadedBackend != currentSettings.computeBackend
 
         if (!needsReload && cachedInfo != null) {
             return Result.success(cachedInfo!!)
@@ -306,7 +432,8 @@ class EngineManager(
         val handle = NativeTranscribeEngine.nativeLoadModel(
             modelPath = modelFile.absolutePath,
             threads = effectiveThreads,
-            useMmap = currentSettings.useMmap
+            useMmap = currentSettings.useMmap,
+            backendMode = currentSettings.computeBackend.nativeCode
         )
         if (handle == 0L) {
             val err = NativeTranscribeEngine.nativeGetLastError().ifBlank { "Failed to load GGUF model" }
@@ -321,6 +448,7 @@ class EngineManager(
         loadedModelPath = modelFile.absolutePath
         loadedThreads = effectiveThreads
         loadedUseMmap = currentSettings.useMmap
+        loadedBackend = currentSettings.computeBackend
         cachedInfo = info
         refreshReadyStateLocked()
         return Result.success(info)

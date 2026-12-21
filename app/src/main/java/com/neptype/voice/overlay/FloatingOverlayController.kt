@@ -39,8 +39,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /**
@@ -92,6 +96,15 @@ class FloatingOverlayController(
     private var activeTranscribeJob: Job? = null
     private var settingsJob: Job? = null
     private var hudHideRunnable: Runnable? = null
+
+    // Live pause-pipelined dictation state (transcribes completed clauses while still holding mic)
+    private var pipelineChannel: Channel<FloatArray>? = null
+    private var pipelineJob: Job? = null
+    private val pipelineParts = CopyOnWriteArrayList<String>()
+    private val pipelineCompletedCount = AtomicInteger(0)
+    private val pipelineError = AtomicReference<String?>(null)
+    private var pipelineAborted = false
+    private var pipelineMode: NepaliMode = NepaliMode.MIXED_DEVANAGARI
 
     private val density = context.resources.displayMetrics.density
     private fun dp(value: Int): Int = (value * density).toInt()
@@ -155,6 +168,7 @@ class FloatingOverlayController(
         if (!isShowing) return
         if (recorder.recording) {
             recorder.cancel()
+            cancelLivePipeline()
             audioFocus.abandon()
             isHoldingMic = false
             stopMicGuardService()
@@ -568,6 +582,20 @@ class FloatingOverlayController(
         }
     }
 
+    private fun cancelLivePipeline() {
+        pipelineChannel?.close()
+        pipelineChannel = null
+        if (pipelineJob?.isActive == true) {
+            engine.requestAbort()
+        }
+        pipelineJob?.cancel()
+        pipelineJob = null
+        pipelineParts.clear()
+        pipelineCompletedCount.set(0)
+        pipelineError.set(null)
+        pipelineAborted = false
+    }
+
     private fun beginHoldRecording() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(context, "Grant Microphone permission in NepType Voice", Toast.LENGTH_LONG).show()
@@ -580,9 +608,39 @@ class FloatingOverlayController(
 
         startMicGuardService()
         audioFocus.request()
+        cancelLivePipeline()
+
+        val curSettings = settings.current
+        val activeMode = curSettings.activeMode
+        val useLivePipeline = curSettings.livePausePipeline && curSettings.pauseSplitMs >= 400
+        pipelineMode = activeMode
+
+        if (useLivePipeline) {
+            val ch = Channel<FloatArray>(Channel.UNLIMITED)
+            pipelineChannel = ch
+            pipelineJob = scope.launch(Dispatchers.IO) {
+                for (clausePcm in ch) {
+                    val res = engine.transcribeClause(clausePcm, activeMode)
+                    if (res.aborted) {
+                        pipelineAborted = true
+                        break
+                    }
+                    if (res.errorMessage != null) {
+                        pipelineError.compareAndSet(null, res.errorMessage)
+                        break
+                    }
+                    if (res.text.isNotBlank()) {
+                        pipelineParts.add(res.text)
+                        pipelineCompletedCount.incrementAndGet()
+                    }
+                }
+            }
+        }
+
         val maxMs = engine.getMaxAudioMsOrDefault()
         val started = recorder.start(
             maxDurationMs = maxMs,
+            pauseSplitMs = if (useLivePipeline) curSettings.pauseSplitMs else 0,
             onLevelUpdate = { level, elapsedMs ->
                 mainHandler.post {
                     if (!isHoldingMic) return@post
@@ -591,14 +649,23 @@ class FloatingOverlayController(
                         val secs = elapsedMs / 1000L
                         val rem = (secs % 60L).toInt()
                         val mins = (secs / 60L).toInt()
-                        val modeBadge = settings.current.activeMode.shortBadge
+                        val modeBadge = activeMode.shortBadge
+                        val ready = pipelineCompletedCount.get()
+                        val suffix = if (ready > 0) " · $ready ready" else ""
                         showHud(
-                            String.format("● %d:%02d  [%s]  ← Cancel", mins, rem, modeBadge),
+                            String.format("● %d:%02d  [%s]%s  ← Cancel", mins, rem, modeBadge, suffix),
                             COLOR_SIMRIK_CRIMSON,
                             autoHideMs = null
                         )
                     }
                 }
+            },
+            onClauseReady = if (useLivePipeline) {
+                { clausePcm ->
+                    pipelineChannel?.trySend(clausePcm)
+                }
+            } else {
+                null
             },
             onMaxDurationReached = {
                 mainHandler.post {
@@ -610,6 +677,7 @@ class FloatingOverlayController(
         )
 
         if (!started) {
+            cancelLivePipeline()
             audioFocus.abandon()
             stopMicGuardService()
             showBriefStatus("Mic busy or unavailable", 2000L, Color.parseColor("#F59E0B"))
@@ -619,7 +687,7 @@ class FloatingOverlayController(
         isHoldingMic = true
         performHapticStrong()
         micView?.setState(AudioPulseMicView.VisualState.RECORDING)
-        val modeBadge = settings.current.activeMode.shortBadge
+        val modeBadge = activeMode.shortBadge
         showHud("● 0:00  [$modeBadge]  ← Cancel", COLOR_SIMRIK_CRIMSON, autoHideMs = null)
 
         engine.warmUpAsync()
@@ -630,14 +698,19 @@ class FloatingOverlayController(
         audioFocus.abandon()
         if (cancelled) {
             recorder.cancel()
+            cancelLivePipeline()
             stopMicGuardService()
             micView?.setState(AudioPulseMicView.VisualState.IDLE)
             showBriefStatus("Cancelled", 850L, Color.parseColor("#64748B"))
             return
         }
 
+        val releaseNs = System.nanoTime()
         val capture = recorder.stop()
-        if (capture.durationMs < PcmAudioRecorder.MIN_VALID_DURATION_MS || capture.pcm.isEmpty()) {
+        val usedPipeline = (pipelineChannel != null && capture.emittedClauseCount > 0)
+
+        if (!usedPipeline && (capture.durationMs < PcmAudioRecorder.MIN_VALID_DURATION_MS || capture.pcm.isEmpty())) {
+            cancelLivePipeline()
             stopMicGuardService()
             micView?.setState(AudioPulseMicView.VisualState.IDLE)
             showBriefStatus("Hold longer to speak", 1100L, Color.parseColor("#F59E0B"))
@@ -646,67 +719,117 @@ class FloatingOverlayController(
 
         performHapticTick()
         isTranscribing = true
-        val mode = settings.current.activeMode
+        val mode = if (usedPipeline) pipelineMode else settings.current.activeMode
         micView?.setState(AudioPulseMicView.VisualState.TRANSCRIBING)
         showHud("Transcribing (${mode.shortBadge})… · Tap to stop", COLOR_HIMALAYAN_BLUE_LIGHT, autoHideMs = null)
 
         activeTranscribeJob?.cancel()
-        activeTranscribeJob = scope.launch {
-            try {
-                val outcome = engine.transcribe(capture.pcm, mode)
-                isTranscribing = false
-                stopMicGuardService()
+        if (usedPipeline) {
+            val ch = pipelineChannel
+            val pJob = pipelineJob
+            pipelineChannel = null
+            pipelineJob = null
 
-                when {
-                    outcome.aborted -> {
-                        micView?.setState(AudioPulseMicView.VisualState.IDLE)
-                        showBriefStatus("Aborted", 900L, Color.parseColor("#64748B"))
-                    }
-                    outcome.errorMessage != null -> {
-                        micView?.setState(AudioPulseMicView.VisualState.IDLE)
-                        showBriefStatus(outcome.errorMessage.take(44), 2800L, Color.parseColor("#F59E0B"))
-                    }
-                    outcome.text.isBlank() -> {
-                        micView?.setState(AudioPulseMicView.VisualState.IDLE)
-                        showBriefStatus("No speech detected", 1300L, Color.parseColor("#64748B"))
-                    }
-                    else -> {
-                        val insertRes = TextInserter.insertText(
-                            service = accessibilityService,
-                            context = context,
-                            text = outcome.text,
-                            smartSpacing = settings.current.smartSpacing,
-                            restoreClipboardAfterPaste = settings.current.restoreClipboardAfterPaste
-                        )
-                        history.add(
-                            mode = outcome.mode,
-                            text = outcome.text,
-                            audioDurationMs = outcome.audioDurationMs,
-                            inferenceMs = outcome.inferenceMs,
-                            insertedDirectly = insertRes.insertedDirectly
-                        )
-                        performHapticSuccess()
-                        micView?.setState(AudioPulseMicView.VisualState.SUCCESS)
-                        val banner = if (insertRes.insertedDirectly) {
-                            String.format("Inserted · %.1fs", outcome.inferenceMs / 1000.0)
-                        } else {
-                            "Copied: ${outcome.text.take(26)}"
-                        }
-                        showBriefStatus(banner, 1500L, Color.parseColor("#22C55E"))
-                        mainHandler.postDelayed({
-                            if (!isHoldingMic && !isTranscribing) {
-                                micView?.setState(AudioPulseMicView.VisualState.IDLE)
-                                OverlayCoordinator.onDictationCompleted(context)
-                            }
-                        }, 600L)
-                    }
+            if (capture.pcm.isNotEmpty()) {
+                ch?.trySend(capture.pcm)
+            }
+            ch?.close()
+
+            activeTranscribeJob = scope.launch {
+                try {
+                    pJob?.join()
+                    engine.finishPipelinedSession()
+                    val waitMs = (System.nanoTime() - releaseNs) / 1_000_000L
+                    val text = pipelineParts.joinToString(" ").trim()
+                    val errMsg = pipelineError.get()
+                    val aborted = pipelineAborted
+                    pipelineParts.clear()
+                    pipelineCompletedCount.set(0)
+                    pipelineError.set(null)
+                    pipelineAborted = false
+
+                    val outcome = com.neptype.voice.engine.TranscriptionOutcome(
+                        text = text,
+                        mode = mode,
+                        audioDurationMs = capture.durationMs,
+                        inferenceMs = waitMs,
+                        wasTruncated = false,
+                        aborted = aborted,
+                        errorMessage = errMsg
+                    )
+                    handleTranscriptionOutcome(outcome)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Pipelined transcription error", e)
+                    isTranscribing = false
+                    stopMicGuardService()
+                    micView?.setState(AudioPulseMicView.VisualState.IDLE)
+                    showBriefStatus("Error: ${e.message?.take(34) ?: "unknown"}", 2500L, Color.parseColor("#F59E0B"))
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Transcription pipeline error", e)
-                isTranscribing = false
-                stopMicGuardService()
+            }
+        } else {
+            // No clauses emitted mid-hold -> close idle channel and run normal single-shot path
+            cancelLivePipeline()
+            activeTranscribeJob = scope.launch {
+                try {
+                    val outcome = engine.transcribe(capture.pcm, mode)
+                    handleTranscriptionOutcome(outcome)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Transcription pipeline error", e)
+                    isTranscribing = false
+                    stopMicGuardService()
+                    micView?.setState(AudioPulseMicView.VisualState.IDLE)
+                    showBriefStatus("Error: ${e.message?.take(34) ?: "unknown"}", 2500L, Color.parseColor("#F59E0B"))
+                }
+            }
+        }
+    }
+
+    private fun handleTranscriptionOutcome(outcome: com.neptype.voice.engine.TranscriptionOutcome) {
+        isTranscribing = false
+        stopMicGuardService()
+
+        when {
+            outcome.aborted -> {
                 micView?.setState(AudioPulseMicView.VisualState.IDLE)
-                showBriefStatus("Error: ${e.message?.take(34) ?: "unknown"}", 2500L, Color.parseColor("#F59E0B"))
+                showBriefStatus("Aborted", 900L, Color.parseColor("#64748B"))
+            }
+            outcome.errorMessage != null -> {
+                micView?.setState(AudioPulseMicView.VisualState.IDLE)
+                showBriefStatus(outcome.errorMessage.take(44), 2800L, Color.parseColor("#F59E0B"))
+            }
+            outcome.text.isBlank() -> {
+                micView?.setState(AudioPulseMicView.VisualState.IDLE)
+                showBriefStatus("No speech detected", 1300L, Color.parseColor("#64748B"))
+            }
+            else -> {
+                val insertRes = TextInserter.insertText(
+                    service = accessibilityService,
+                    context = context,
+                    text = outcome.text,
+                    smartSpacing = settings.current.smartSpacing,
+                    restoreClipboardAfterPaste = settings.current.restoreClipboardAfterPaste
+                )
+                history.add(
+                    mode = outcome.mode,
+                    text = outcome.text,
+                    audioDurationMs = outcome.audioDurationMs,
+                    inferenceMs = outcome.inferenceMs,
+                    insertedDirectly = insertRes.insertedDirectly
+                )
+                performHapticSuccess()
+                micView?.setState(AudioPulseMicView.VisualState.SUCCESS)
+                val banner = if (insertRes.insertedDirectly) {
+                    String.format("Inserted · %.2fs", outcome.inferenceMs / 1000.0)
+                } else {
+                    "Copied: ${outcome.text.take(26)}"
+                }
+                showBriefStatus(banner, 1500L, Color.parseColor("#22C55E"))
+                mainHandler.postDelayed({
+                    if (!isHoldingMic && !isTranscribing) {
+                        micView?.setState(AudioPulseMicView.VisualState.IDLE)
+                        OverlayCoordinator.onDictationCompleted(context)
+                    }
+                }, 600L)
             }
         }
     }
