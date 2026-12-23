@@ -9,7 +9,8 @@ import org.json.JSONObject
 
 data class DictionaryRule(
     val from: String,
-    val to: String
+    val to: String,
+    val autoLearned: Boolean = false
 )
 
 /**
@@ -23,12 +24,12 @@ class DictionaryRepository(context: Context) {
 
     val current: List<DictionaryRule> get() = _rules.value
 
-    fun addRule(from: String, to: String): Boolean {
+    fun addRule(from: String, to: String, autoLearned: Boolean = false): Boolean {
         val f = from.trim()
         val t = to.trim()
         if (f.isEmpty() || t.isEmpty()) return false
         val filtered = _rules.value.filterNot { it.from.equals(f, ignoreCase = true) }
-        val updated = listOf(DictionaryRule(f, t)) + filtered
+        val updated = listOf(DictionaryRule(f, t, autoLearned)) + filtered
         _rules.value = updated
         save(updated)
         return true
@@ -49,8 +50,9 @@ class DictionaryRepository(context: Context) {
                     val obj = arr.getJSONObject(i)
                     val f = obj.optString("from", "").trim()
                     val t = obj.optString("to", "").trim()
+                    val auto = obj.optBoolean("auto", false)
                     if (f.isNotEmpty() && t.isNotEmpty()) {
-                        add(DictionaryRule(f, t))
+                        add(DictionaryRule(f, t, auto))
                     }
                 }
             }
@@ -64,6 +66,9 @@ class DictionaryRepository(context: Context) {
                 JSONObject().apply {
                     put("from", rule.from)
                     put("to", rule.to)
+                    if (rule.autoLearned) {
+                        put("auto", true)
+                    }
                 }
             )
         }

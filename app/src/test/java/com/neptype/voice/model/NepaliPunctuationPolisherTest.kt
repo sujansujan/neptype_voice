@@ -95,8 +95,20 @@ class NepaliPunctuationPolisherTest {
             NepaliPunctuationPolisher.polish("ma ghar jandai chhu। bholi bhetaula॥", isRomanized = true)
         )
         assertEquals(
+            "Ma ghar jandai chhu. Bholi bhetaula.",
+            NepaliPunctuationPolisher.polish("ma ghar jandai chhu | bholi bhetaula|", isRomanized = true)
+        )
+        assertEquals(
             "Thik chha.",
-            NepaliPunctuationPolisher.normalizeLatinStops("Thik chha ।")
+            NepaliPunctuationPolisher.normalizeLatinStops("Thik chha |.")
+        )
+        assertEquals(
+            "Thik chha.",
+            NepaliPunctuationPolisher.normalizeLatinStops("Thik chha ᱾।")
+        )
+        assertEquals(
+            "Thik chha...",
+            NepaliPunctuationPolisher.normalizeLatinStops("Thik chha...")
         )
     }
 }

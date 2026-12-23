@@ -3,12 +3,14 @@ package com.neptype.voice.engine
 import android.content.Context
 import android.util.Log
 import com.neptype.voice.audio.AudioClauseSplitter
+import com.neptype.voice.data.AppSettings
 import com.neptype.voice.data.ComputeBackend
 import com.neptype.voice.data.DictionaryRepository
 import com.neptype.voice.data.RamPolicy
 import com.neptype.voice.data.SettingsRepository
 import com.neptype.voice.model.NepaliMode
 import com.neptype.voice.model.NepaliPunctuationPolisher
+import com.neptype.voice.model.NepaliTransliterator
 import com.neptype.voice.model.RomanizedNepaliCleaner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -154,17 +156,17 @@ class EngineManager(
             }
 
             val startNs = System.nanoTime()
+            val useSmartRomanized = (mode == NepaliMode.ROMANIZED && curSettings.smartRomanizedPipeline)
+            val asrMode = if (useSmartRomanized) NepaliMode.MIXED_DEVANAGARI else mode
             val shouldPunctuate = curSettings.punctuationEnabled &&
                 (mode != NepaliMode.ROMANIZED || curSettings.punctuateRomanized)
             val punctReady = shouldPunctuate && ensurePunctuatorLoadedLocked()
-            val latinOnly = (mode == NepaliMode.ROMANIZED)
-            val sensitivity = curSettings.punctuationSensitivity.level
 
             val nativeRes = NativeTranscribeEngine.nativeTranscribe(
                 handle = nativeHandle,
                 pcm = trimmed,
-                language = mode.languageCode,
-                itnMode = mode.itnMode
+                language = asrMode.languageCode,
+                itnMode = asrMode.itnMode
             )
 
             if (nativeRes.isAborted) {
@@ -189,33 +191,14 @@ class EngineManager(
                 )
             }
 
-            var piece = nativeRes.text.trim()
-            if (piece.isNotEmpty()) {
-                if (mode.applyRomanizedCleaner && curSettings.cleanRomanized) {
-                    piece = RomanizedNepaliCleaner.clean(piece)
-                }
-                val dictRules = dictionary.current
-                if (dictRules.isNotEmpty()) {
-                    piece = DictionaryRepository.applyRules(piece, dictRules)
-                }
-                if (punctReady) {
-                    piece = NativeTranscribeEngine.nativePunctuate(
-                        handle = punctuatorHandle,
-                        text = piece,
-                        latinOnly = latinOnly,
-                        sensitivity = sensitivity
-                    ).trim()
-                }
-                if (shouldPunctuate && curSettings.smartNepaliPolisher) {
-                    piece = NepaliPunctuationPolisher.polish(piece, isRomanized = latinOnly)
-                }
-                if (latinOnly) {
-                    piece = NepaliPunctuationPolisher.normalizeLatinStops(piece)
-                }
-                if (dictRules.isNotEmpty()) {
-                    piece = DictionaryRepository.applyRules(piece, dictRules)
-                }
-            }
+            val piece = postProcessClauseLocked(
+                rawText = nativeRes.text,
+                mode = mode,
+                useSmartRomanized = useSmartRomanized,
+                curSettings = curSettings,
+                punctReady = punctReady,
+                shouldPunctuate = shouldPunctuate
+            )
 
             TranscriptionOutcome(
                 text = piece,
@@ -264,11 +247,11 @@ class EngineManager(
             val clauses = AudioClauseSplitter.splitAndTrim(pcm, curSettings.pauseSplitMs)
 
             val startNs = System.nanoTime()
+            val useSmartRomanized = (mode == NepaliMode.ROMANIZED && curSettings.smartRomanizedPipeline)
+            val asrMode = if (useSmartRomanized) NepaliMode.MIXED_DEVANAGARI else mode
             val shouldPunctuate = curSettings.punctuationEnabled &&
                 (mode != NepaliMode.ROMANIZED || curSettings.punctuateRomanized)
             val punctReady = shouldPunctuate && ensurePunctuatorLoadedLocked()
-            val latinOnly = (mode == NepaliMode.ROMANIZED)
-            val sensitivity = curSettings.punctuationSensitivity.level
 
             val finalParts = ArrayList<String>(clauses.size)
             var anyTruncated = false
@@ -277,8 +260,8 @@ class EngineManager(
                 val nativeRes = NativeTranscribeEngine.nativeTranscribe(
                     handle = nativeHandle,
                     pcm = clausePcm,
-                    language = mode.languageCode,
-                    itnMode = mode.itnMode
+                    language = asrMode.languageCode,
+                    itnMode = asrMode.itnMode
                 )
 
                 if (nativeRes.isAborted) {
@@ -311,33 +294,14 @@ class EngineManager(
                     anyTruncated = true
                 }
 
-                var piece = nativeRes.text.trim()
-                if (piece.isEmpty()) continue
-
-                if (mode.applyRomanizedCleaner && curSettings.cleanRomanized) {
-                    piece = RomanizedNepaliCleaner.clean(piece)
-                }
-                val dictRules = dictionary.current
-                if (dictRules.isNotEmpty()) {
-                    piece = DictionaryRepository.applyRules(piece, dictRules)
-                }
-                if (punctReady) {
-                    piece = NativeTranscribeEngine.nativePunctuate(
-                        handle = punctuatorHandle,
-                        text = piece,
-                        latinOnly = latinOnly,
-                        sensitivity = sensitivity
-                    ).trim()
-                }
-                if (shouldPunctuate && curSettings.smartNepaliPolisher) {
-                    piece = NepaliPunctuationPolisher.polish(piece, isRomanized = latinOnly)
-                }
-                if (latinOnly) {
-                    piece = NepaliPunctuationPolisher.normalizeLatinStops(piece)
-                }
-                if (dictRules.isNotEmpty()) {
-                    piece = DictionaryRepository.applyRules(piece, dictRules)
-                }
+                val piece = postProcessClauseLocked(
+                    rawText = nativeRes.text,
+                    mode = mode,
+                    useSmartRomanized = useSmartRomanized,
+                    curSettings = curSettings,
+                    punctReady = punctReady,
+                    shouldPunctuate = shouldPunctuate
+                )
                 if (piece.isNotEmpty()) {
                     finalParts.add(piece)
                 }
@@ -395,6 +359,71 @@ class EngineManager(
                 }
             }
         }
+    }
+
+    private fun postProcessClauseLocked(
+        rawText: String,
+        mode: NepaliMode,
+        useSmartRomanized: Boolean,
+        curSettings: AppSettings,
+        punctReady: Boolean,
+        shouldPunctuate: Boolean
+    ): String {
+        var piece = rawText.trim()
+        if (piece.isEmpty()) return ""
+
+        val dictRules = dictionary.current
+        val sensitivity = curSettings.punctuationSensitivity.level
+
+        if (useSmartRomanized) {
+            // Smart Romanized: Mix Devanagari ASR -> pre-rules -> native Devanagari Cadence-Fast
+            // -> Devanagari grammar polisher -> deterministic Devanagari->Romanized -> post-rules.
+            if (dictRules.isNotEmpty()) {
+                piece = DictionaryRepository.applyRules(piece, dictRules)
+            }
+            if (punctReady) {
+                piece = NativeTranscribeEngine.nativePunctuate(
+                    handle = punctuatorHandle,
+                    text = piece,
+                    latinOnly = false,
+                    sensitivity = sensitivity
+                ).trim()
+            }
+            if (shouldPunctuate && curSettings.smartNepaliPolisher) {
+                piece = NepaliPunctuationPolisher.polish(piece, isRomanized = false)
+            }
+            piece = NepaliTransliterator.toRomanized(piece)
+            if (dictRules.isNotEmpty()) {
+                piece = DictionaryRepository.applyRules(piece, dictRules)
+            }
+            return piece
+        }
+
+        val latinOnly = (mode == NepaliMode.ROMANIZED)
+        if (mode.applyRomanizedCleaner && curSettings.cleanRomanized) {
+            piece = RomanizedNepaliCleaner.clean(piece)
+        }
+        if (dictRules.isNotEmpty()) {
+            piece = DictionaryRepository.applyRules(piece, dictRules)
+        }
+        if (punctReady) {
+            piece = NativeTranscribeEngine.nativePunctuate(
+                handle = punctuatorHandle,
+                text = piece,
+                latinOnly = latinOnly,
+                sensitivity = sensitivity
+            ).trim()
+        }
+        if (shouldPunctuate && curSettings.smartNepaliPolisher) {
+            piece = NepaliPunctuationPolisher.polish(piece, isRomanized = latinOnly)
+        }
+        if (latinOnly) {
+            piece = NepaliPunctuationPolisher.normalizeLatinStops(piece)
+        }
+        if (dictRules.isNotEmpty()) {
+            piece = DictionaryRepository.applyRules(piece, dictRules)
+        }
+        return piece
     }
 
     private fun refreshReadyStateLocked() {

@@ -1,6 +1,7 @@
 package com.neptype.voice.service
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
@@ -41,6 +42,13 @@ class NepTypeAccessibilityService : AccessibilityService() {
                 OverlayCoordinator.hideOverlayManually(this)
             }
         )
+        NepTypeApplication.instance.autoVocabularyLearner.onWordLearned = { from, to ->
+            overlayController?.showBriefStatus(
+                message = "Learned: $from → $to",
+                durationMs = 2200L,
+                accentColor = Color.parseColor("#22C55E")
+            )
+        }
         OverlayCoordinator.setAccessibilityConnected(true)
         evaluateKeyboardState()
         refreshOverlayVisibility()
@@ -54,7 +62,30 @@ class NepTypeAccessibilityService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_VIEW_FOCUSED,
             AccessibilityEvent.TYPE_VIEW_CLICKED -> evaluateKeyboardState()
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> handleFieldTextChanged(event)
         }
+    }
+
+    private fun handleFieldTextChanged(event: AccessibilityEvent) {
+        val app = NepTypeApplication.instance
+        if (!app.settingsRepository.current.autoLearnWords) return
+        if (!app.autoVocabularyLearner.hasActiveSession()) return
+
+        val pkg = event.packageName?.toString()
+        val currentText = runCatching {
+            val src = event.source
+            if (src != null) {
+                try {
+                    src.text?.toString()
+                } finally {
+                    runCatching { src.recycle() }
+                }
+            } else {
+                null
+            }
+        }.getOrNull() ?: event.text?.joinToString("")
+
+        app.autoVocabularyLearner.onFieldTextChanged(pkg, currentText, enabled = true)
     }
 
     override fun onInterrupt() {
@@ -62,6 +93,8 @@ class NepTypeAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        NepTypeApplication.instance.autoVocabularyLearner.onWordLearned = null
+        NepTypeApplication.instance.autoVocabularyLearner.clearSession()
         overlayController?.destroy()
         overlayController = null
         OverlayCoordinator.setAccessibilityConnected(false)

@@ -820,6 +820,13 @@ class FloatingOverlayController(
                     smartSpacing = settings.current.smartSpacing,
                     restoreClipboardAfterPaste = settings.current.restoreClipboardAfterPaste
                 )
+                if (insertRes.insertedDirectly && settings.current.autoLearnWords) {
+                    app.autoVocabularyLearner.recordInsertion(
+                        packageName = insertRes.targetPackage,
+                        insertedText = outcome.text,
+                        fieldTextAfterInsert = insertRes.fieldTextAfter
+                    )
+                }
                 history.add(
                     mode = outcome.mode,
                     text = outcome.text,

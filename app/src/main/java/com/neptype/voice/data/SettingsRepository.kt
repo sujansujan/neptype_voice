@@ -92,6 +92,8 @@ data class AppSettings(
     val smartNepaliPolisher: Boolean = true,
     val pauseSplitMs: Int = 650,
     val cleanRomanized: Boolean = true,
+    val smartRomanizedPipeline: Boolean = true,
+    val autoLearnWords: Boolean = true,
     val autoShowWithKeyboard: Boolean = true,
     val autoHideAfterIntentDictation: Boolean = false,
     val ramPolicy: RamPolicy = RamPolicy.IDLE_2_MIN,
@@ -125,6 +127,8 @@ class SettingsRepository(context: Context) {
         smartNepaliPolisher = prefs.getBoolean(KEY_SMART_POLISHER, true),
         pauseSplitMs = prefs.getInt(KEY_PAUSE_SPLIT_MS, 650),
         cleanRomanized = prefs.getBoolean(KEY_CLEAN_ROMANIZED, true),
+        smartRomanizedPipeline = prefs.getBoolean(KEY_SMART_ROMANIZED, true),
+        autoLearnWords = prefs.getBoolean(KEY_AUTO_LEARN_WORDS, true),
         autoShowWithKeyboard = prefs.getBoolean(KEY_AUTO_SHOW_KEYBOARD, true),
         autoHideAfterIntentDictation = prefs.getBoolean(KEY_AUTO_HIDE_INTENT, false),
         ramPolicy = RamPolicy.fromId(prefs.getString(KEY_RAM_POLICY, null)),
@@ -188,6 +192,16 @@ class SettingsRepository(context: Context) {
     fun setCleanRomanized(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_CLEAN_ROMANIZED, enabled).apply()
         _settings.value = _settings.value.copy(cleanRomanized = enabled)
+    }
+
+    fun setSmartRomanizedPipeline(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SMART_ROMANIZED, enabled).apply()
+        _settings.value = _settings.value.copy(smartRomanizedPipeline = enabled)
+    }
+
+    fun setAutoLearnWords(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_LEARN_WORDS, enabled).apply()
+        _settings.value = _settings.value.copy(autoLearnWords = enabled)
     }
 
     fun setAutoShowWithKeyboard(enabled: Boolean) {
@@ -257,6 +271,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_SMART_POLISHER = "smart_nepali_polisher"
         private const val KEY_PAUSE_SPLIT_MS = "pause_split_ms"
         private const val KEY_CLEAN_ROMANIZED = "clean_romanized"
+        private const val KEY_SMART_ROMANIZED = "smart_romanized_pipeline"
+        private const val KEY_AUTO_LEARN_WORDS = "auto_learn_words"
         private const val KEY_AUTO_SHOW_KEYBOARD = "auto_show_keyboard"
         private const val KEY_AUTO_HIDE_INTENT = "auto_hide_intent"
         private const val KEY_RAM_POLICY = "ram_policy"

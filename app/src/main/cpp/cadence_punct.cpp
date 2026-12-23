@@ -87,20 +87,37 @@ bool parse_byte_token(const std::string & s, uint8_t & out_byte) {
 }
 
 std::string normalize_label_for_latin(const std::string & label) {
-    // Replace any Devanagari danda (। = E0 A5 A4) or double danda (॥ = E0 A5 A5) with ASCII '.'
+    // Replace any Devanagari danda (। = E0 A5 A4), double danda (॥ = E0 A5 A5),
+    // Ol Chiki stop (᱾ = E1 B1 BE), Urdu full stop (۔ = DB 94), or ASCII pipe '|' with '.'
     std::string out;
     out.reserve(label.size());
     for (size_t i = 0; i < label.size();) {
-        if (i + 2 < label.size() &&
-            static_cast<unsigned char>(label[i]) == 0xE0 &&
-            static_cast<unsigned char>(label[i + 1]) == 0xA5 &&
-            (static_cast<unsigned char>(label[i + 2]) == 0xA4 || static_cast<unsigned char>(label[i + 2]) == 0xA5)) {
+        const auto c0 = static_cast<unsigned char>(label[i]);
+        if (c0 == '|') {
+            out.push_back('.');
+            ++i;
+        } else if (i + 2 < label.size() && c0 == 0xE0 &&
+                   static_cast<unsigned char>(label[i + 1]) == 0xA5 &&
+                   (static_cast<unsigned char>(label[i + 2]) == 0xA4 || static_cast<unsigned char>(label[i + 2]) == 0xA5)) {
             out.push_back('.');
             i += 3;
+        } else if (i + 2 < label.size() && c0 == 0xE1 &&
+                   static_cast<unsigned char>(label[i + 1]) == 0xB1 &&
+                   static_cast<unsigned char>(label[i + 2]) == 0xBE) {
+            out.push_back('.');
+            i += 3;
+        } else if (i + 1 < label.size() && c0 == 0xDB &&
+                   static_cast<unsigned char>(label[i + 1]) == 0x94) {
+            out.push_back('.');
+            i += 2;
         } else {
             out.push_back(label[i]);
             ++i;
         }
+    }
+    // Collapse accidental ".." from multi-char labels like "᱾।" -> "." (keep "..." ellipsis)
+    if (out == "..") {
+        return ".";
     }
     return out;
 }

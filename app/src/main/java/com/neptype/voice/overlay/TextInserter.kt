@@ -13,7 +13,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 data class InsertResult(
     val insertedDirectly: Boolean,
-    val copiedToClipboard: Boolean
+    val copiedToClipboard: Boolean,
+    val targetPackage: String? = null,
+    val fieldTextAfter: String? = null
 )
 
 /**
@@ -41,11 +43,24 @@ object TextInserter {
             val focused = findEditableFocusedNode(service)
             if (focused != null) {
                 try {
-                    if (tryDirectSetText(focused, clean, smartSpacing)) {
-                        return InsertResult(insertedDirectly = true, copiedToClipboard = false)
+                    val pkg = focused.packageName?.toString()
+                    val directAfter = tryDirectSetText(focused, clean, smartSpacing)
+                    if (directAfter != null) {
+                        return InsertResult(
+                            insertedDirectly = true,
+                            copiedToClipboard = false,
+                            targetPackage = pkg,
+                            fieldTextAfter = directAfter
+                        )
                     }
                     if (tryClipboardPaste(focused, context, clean, restoreClipboardAfterPaste)) {
-                        return InsertResult(insertedDirectly = true, copiedToClipboard = false)
+                        val pastedAfter = readNodeTextIfNotHint(focused)
+                        return InsertResult(
+                            insertedDirectly = true,
+                            copiedToClipboard = false,
+                            targetPackage = pkg,
+                            fieldTextAfter = pastedAfter
+                        )
                     }
                 } finally {
                     runCatching { focused.recycle() }
@@ -92,14 +107,22 @@ object TextInserter {
         }
     }
 
+    private fun readNodeTextIfNotHint(node: AccessibilityNodeInfo): String? {
+        return runCatching {
+            if (!node.refresh()) return@runCatching null
+            val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
+            if (showingHint) null else node.text?.toString()
+        }.getOrNull()
+    }
+
     private fun tryDirectSetText(
         node: AccessibilityNodeInfo,
         insertText: String,
         smartSpacing: Boolean
-    ): Boolean {
+    ): String? {
         val supportsSet = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
         if (!supportsSet || !node.isEditable) {
-            return false
+            return null
         }
 
         val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
@@ -124,7 +147,7 @@ object TextInserter {
         if (resolved.preferPasteFallback) {
             // Ambiguous placeholder-like text with an active cursor: let ACTION_PASTE insert
             // into the real Editable buffer so hints are never copied while real text is preserved.
-            return false
+            return null
         }
         val existing = resolved.text
 
@@ -157,9 +180,10 @@ object TextInserter {
         }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (!ok) {
-            return false
+            return null
         }
 
+        var confirmedText = updated
         // Verify the field actually accepted ACTION_SET_TEXT (some WebViews/editors return true but ignore it)
         if (node.refresh()) {
             val nowShowingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
@@ -169,7 +193,10 @@ object TextInserter {
             )
             if (!actuallyChanged && existing != updated) {
                 Log.w(TAG, "ACTION_SET_TEXT returned true but node text did not update; falling back to ACTION_PASTE")
-                return false
+                return null
+            }
+            if (afterText.isNotEmpty()) {
+                confirmedText = afterText
             }
         }
 
@@ -178,7 +205,7 @@ object TextInserter {
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor)
         }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
-        return true
+        return confirmedText
     }
 
     private fun tryClipboardPaste(

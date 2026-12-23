@@ -72,11 +72,19 @@ object NepaliPunctuationPolisher {
     }
 
     fun normalizeLatinStops(text: String): String {
-        if (!text.contains('।') && !text.contains('॥')) return text
+        val hasBarOrIndicStop = text.any {
+            it == '।' || it == '॥' || it == '|' || it == '｜' || it == '᱾' || it == '۔'
+        }
+        if (!hasBarOrIndicStop && !text.contains(" .")) return text
         return text
             .replace('॥', '.')
             .replace('।', '.')
+            .replace('|', '.')
+            .replace('｜', '.')
+            .replace('᱾', '.')
+            .replace('۔', '.')
             .replace(Regex("\\s+\\."), ".")
+            .replace(Regex("(?<!\\.)\\.\\.(?!\\.)"), ".")
     }
 
     private fun polishSingleSentence(sentence: String, isRomanized: Boolean): String {

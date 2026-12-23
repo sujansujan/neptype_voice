@@ -412,7 +412,11 @@ private fun NepTypeAppRoot() {
                     item {
                         PennantSectionCard(
                             title = "Nepali Output Script",
-                            subtitle = "Flags: ${settings.activeMode.subtitle}"
+                            subtitle = if (settings.activeMode == NepaliMode.ROMANIZED && settings.smartRomanizedPipeline) {
+                                "Smart Romanized · High-accuracy Mix engine → English letters"
+                            } else {
+                                "Flags: ${settings.activeMode.subtitle}"
+                            }
                         ) {
                             NepaliModeTriSelector(
                                 activeMode = settings.activeMode,
@@ -430,20 +434,30 @@ private fun NepTypeAppRoot() {
                                 checked = settings.punctuationEnabled,
                                 onCheckedChange = { app.settingsRepository.setPunctuationEnabled(it) }
                             )
-                            if (settings.punctuationEnabled && settings.activeMode == NepaliMode.ROMANIZED) {
+                            if (settings.activeMode == NepaliMode.ROMANIZED) {
                                 SettingToggleRow(
-                                    title = "Punctuate Romanized (Rom)",
-                                    subtitle = "Normalizes । → . for Latin-script Nepali",
-                                    checked = settings.punctuateRomanized,
-                                    onCheckedChange = { app.settingsRepository.setPunctuateRomanized(it) }
+                                    title = "Smart Romanized (high accuracy)",
+                                    subtitle = "Uses the sharper Nepali engine then converts cleanly to English letters",
+                                    checked = settings.smartRomanizedPipeline,
+                                    onCheckedChange = { app.settingsRepository.setSmartRomanizedPipeline(it) }
                                 )
+                                if (settings.punctuationEnabled) {
+                                    SettingToggleRow(
+                                        title = "Punctuate Romanized (Rom)",
+                                        subtitle = "Uses regular full stops (.) instead of Nepali danda",
+                                        checked = settings.punctuateRomanized,
+                                        onCheckedChange = { app.settingsRepository.setPunctuateRomanized(it) }
+                                    )
+                                }
+                                if (!settings.smartRomanizedPipeline) {
+                                    SettingToggleRow(
+                                        title = "Clean Romanized chandrabindu",
+                                        subtitle = "Removes unwanted trailing 'n' in legacy ne-Latn output",
+                                        checked = settings.cleanRomanized,
+                                        onCheckedChange = { app.settingsRepository.setCleanRomanized(it) }
+                                    )
+                                }
                             }
-                            SettingToggleRow(
-                                title = "Clean Romanized chandrabindu",
-                                subtitle = "Removes unwanted trailing 'n' in Rom (ne-Latn) output",
-                                checked = settings.cleanRomanized,
-                                onCheckedChange = { app.settingsRepository.setCleanRomanized(it) }
-                            )
 
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(
@@ -871,6 +885,12 @@ private fun NepTypeAppRoot() {
 
                             Spacer(Modifier.height(8.dp))
                             SettingToggleRow(
+                                title = "Smart Romanized (high accuracy)",
+                                subtitle = "Uses the sharper Nepali engine then converts cleanly to English letters — much better spelling & punctuation",
+                                checked = settings.smartRomanizedPipeline,
+                                onCheckedChange = { app.settingsRepository.setSmartRomanizedPipeline(it) }
+                            )
+                            SettingToggleRow(
                                 title = "Nepali grammar polisher",
                                 subtitle = "Fixes false '?' on statements/exclamations and catches casual Nepali questions",
                                 checked = settings.smartNepaliPolisher,
@@ -986,8 +1006,18 @@ private fun NepTypeAppRoot() {
                     item {
                         PennantSectionCard(
                             title = "Personal Dictionary",
-                            subtitle = "Auto-replace names, slang, or misheard words after dictation"
+                            subtitle = "Automatically fixes names, slang, or misheard words after dictation"
                         ) {
+                            SettingToggleRow(
+                                title = "Auto-learn from your edits",
+                                subtitle = "Automatically remembers words you fix twice after voice typing — stays 100% private on your phone",
+                                checked = settings.autoLearnWords,
+                                onCheckedChange = { app.settingsRepository.setAutoLearnWords(it) }
+                            )
+                            HorizontalDivider(
+                                color = NepalPalette.HimalayanBorder.copy(alpha = 0.45f),
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1059,6 +1089,19 @@ private fun NepTypeAppRoot() {
                                                 color = NepalPalette.SnowWhite,
                                                 fontSize = 12.sp
                                             )
+                                            if (rule.autoLearned) {
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Auto",
+                                                    color = NepalPalette.SuryaGold,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(NepalPalette.SuryaGold.copy(alpha = 0.16f))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
                                             IconButton(
                                                 onClick = { app.dictionaryRepository.removeRule(rule.from) },
                                                 modifier = Modifier.size(22.dp)

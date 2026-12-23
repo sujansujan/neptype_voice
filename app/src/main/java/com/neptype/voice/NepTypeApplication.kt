@@ -2,6 +2,7 @@ package com.neptype.voice
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import com.neptype.voice.data.AutoVocabularyLearner
 import com.neptype.voice.data.DictionaryRepository
 import com.neptype.voice.data.HistoryRepository
 import com.neptype.voice.data.SettingsRepository
@@ -18,6 +19,9 @@ class NepTypeApplication : Application() {
     lateinit var dictionaryRepository: DictionaryRepository
         private set
 
+    lateinit var autoVocabularyLearner: AutoVocabularyLearner
+        private set
+
     lateinit var engineManager: EngineManager
         private set
 
@@ -27,6 +31,7 @@ class NepTypeApplication : Application() {
         settingsRepository = SettingsRepository(this)
         historyRepository = HistoryRepository(this)
         dictionaryRepository = DictionaryRepository(this)
+        autoVocabularyLearner = AutoVocabularyLearner(this, dictionaryRepository)
         engineManager = EngineManager(this, settingsRepository, dictionaryRepository)
     }
 
