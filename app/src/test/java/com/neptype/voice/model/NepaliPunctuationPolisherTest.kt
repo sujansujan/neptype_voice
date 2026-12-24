@@ -145,4 +145,34 @@ class NepaliPunctuationPolisherTest {
             NepaliPunctuationPolisher.polish("नेपाल २०२६।", isRomanized = false)
         )
     }
+
+    @Test
+    fun collapsesStackedTerminalPunctuationFromAsrPlusCadence() {
+        assertEquals(
+            "के हुँदैछ मलाई थाहा छैन, तर I think it will be all right.",
+            NepaliPunctuationPolisher.polish(
+                "के हुँदैछ मलाई थाहा छैन, तर I think it will be all right.।",
+                isRomanized = false
+            )
+        )
+        assertEquals(
+            "के छ आजको plan?",
+            NepaliPunctuationPolisher.polish("के छ आजको plan?।", isRomanized = false)
+        )
+        assertEquals(
+            "ल' ल Good Night. almond र बनानाको cake बनाएर खायो भने चाहिँ।",
+            NepaliPunctuationPolisher.polish(
+                "ल' ल Good Night। almond र बनानाको cake बनाएर खायो भने चाहिँ।",
+                isRomanized = false
+            )
+        )
+        assertEquals(
+            "Happy Birthday, Sister.",
+            NepaliPunctuationPolisher.polish("Happy Birthday, Sister।", isRomanized = false)
+        )
+        assertEquals(
+            "जिरा मसाला for home.",
+            NepaliPunctuationPolisher.polish("जिरा मसाला for home।", isRomanized = false)
+        )
+    }
 }

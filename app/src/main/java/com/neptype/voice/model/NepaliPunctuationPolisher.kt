@@ -51,13 +51,21 @@ object NepaliPunctuationPolisher {
     private val englishEndingStopRegex = Regex(
         "([A-Za-z0-9'’\\-]*[A-Za-z][A-Za-z0-9'’\\-]*[\"'”’\\)\\]]*)\\s*[।॥|｜᱾۔]+"
     )
+    private val dotThenIndicStopRegex = Regex("\\.\\s*[।॥|｜᱾۔]+")
+    private val qeThenExtraStopRegex = Regex("([?!])\\s*[।॥|｜᱾۔.]+")
+    private val indicThenQeRegex = Regex("[।॥|｜᱾۔]+\\s*([?!])")
+    private val duplicateIndicStopRegex = Regex("([।॥])\\s*[।॥|｜᱾۔.]+")
 
     fun polish(input: String, isRomanized: Boolean): String {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return ""
 
-        // In Latin/Romanized mode, always use ASCII full stop '.' instead of Devanagari danda (। / ॥).
-        val normalized = if (isRomanized) normalizeLatinStops(trimmed) else normalizeEnglishEndingStops(trimmed)
+        // Clean stacked stops (e.g. ".।", "?।", "।।") and apply script-appropriate stop normalization.
+        val normalized = if (isRomanized) {
+            normalizeLatinStops(trimmed)
+        } else {
+            normalizeEnglishEndingStops(trimmed)
+        }
 
         // Split into sentence-like chunks while keeping their ending punctuation
         val sentenceRegex = Regex("[^।.!?]+[।.!?]*")
@@ -80,9 +88,24 @@ object NepaliPunctuationPolisher {
     }
 
     /**
-     * In Mixed / Devanagari output, replaces Devanagari danda (। / ॥) or pipe (|) with a
-     * regular full stop '.' whenever a sentence ends with an English/Latin word
-     * (e.g. "मेरो phone ready।" -> "मेरो phone ready.").
+     * Collapses stacked terminal punctuation produced when ASR emits '.'/'?'/'!' and
+     * Cadence-Fast appends '।' on top (e.g. "all right.।" -> "all right.", "plan?।" -> "plan?").
+     */
+    fun deduplicateTerminalStops(text: String): String {
+        if (text.isEmpty()) return text
+        var out = text
+        out = qeThenExtraStopRegex.replace(out, "$1")
+        out = indicThenQeRegex.replace(out, "$1")
+        out = dotThenIndicStopRegex.replace(out, ".")
+        out = duplicateIndicStopRegex.replace(out, "$1")
+        out = out.replace(Regex("(?<!\\.)\\.\\.(?!\\.)"), ".")
+        return out
+    }
+
+    /**
+     * In Mixed / Devanagari output, cleans stacked terminal stops (".।", "?।") and replaces
+     * Devanagari danda (। / ॥) or pipe (|) with a regular full stop '.' whenever a sentence
+     * ends with an English/Latin word (e.g. "मेरो phone ready।" -> "मेरो phone ready.").
      */
     fun normalizeEnglishEndingStops(text: String): String {
         if (text.isEmpty()) return text
@@ -90,15 +113,16 @@ object NepaliPunctuationPolisher {
             it == '।' || it == '॥' || it == '|' || it == '｜' || it == '᱾' || it == '۔'
         }
         if (!hasIndicOrBarStop) return text
-        return englishEndingStopRegex.replace(text, "$1.")
+        val deduped = deduplicateTerminalStops(text)
+        return englishEndingStopRegex.replace(deduped, "$1.")
     }
 
     fun normalizeLatinStops(text: String): String {
         val hasBarOrIndicStop = text.any {
             it == '।' || it == '॥' || it == '|' || it == '｜' || it == '᱾' || it == '۔'
         }
-        if (!hasBarOrIndicStop && !text.contains(" .")) return text
-        return text
+        if (!hasBarOrIndicStop && !text.contains(" .")) return deduplicateTerminalStops(text)
+        val replaced = text
             .replace('॥', '.')
             .replace('।', '.')
             .replace('|', '.')
@@ -106,7 +130,7 @@ object NepaliPunctuationPolisher {
             .replace('᱾', '.')
             .replace('۔', '.')
             .replace(Regex("\\s+\\."), ".")
-            .replace(Regex("(?<!\\.)\\.\\.(?!\\.)"), ".")
+        return deduplicateTerminalStops(replaced)
     }
 
     private fun polishSingleSentence(sentence: String, isRomanized: Boolean): String {
