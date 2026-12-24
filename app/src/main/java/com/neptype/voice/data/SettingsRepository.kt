@@ -96,6 +96,9 @@ data class AppSettings(
     val autoLearnWords: Boolean = true,
     val autoShowWithKeyboard: Boolean = true,
     val autoHideAfterIntentDictation: Boolean = false,
+    val autoFadeOverlay: Boolean = true,
+    val edgeSnapOverlay: Boolean = true,
+    val quietSpeechBoost: Boolean = true,
     val ramPolicy: RamPolicy = RamPolicy.IDLE_2_MIN,
     val computeBackend: ComputeBackend = ComputeBackend.AUTO,
     val livePausePipeline: Boolean = true,
@@ -131,6 +134,9 @@ class SettingsRepository(context: Context) {
         autoLearnWords = prefs.getBoolean(KEY_AUTO_LEARN_WORDS, true),
         autoShowWithKeyboard = prefs.getBoolean(KEY_AUTO_SHOW_KEYBOARD, true),
         autoHideAfterIntentDictation = prefs.getBoolean(KEY_AUTO_HIDE_INTENT, false),
+        autoFadeOverlay = prefs.getBoolean(KEY_AUTO_FADE_OVERLAY, true),
+        edgeSnapOverlay = prefs.getBoolean(KEY_EDGE_SNAP_OVERLAY, true),
+        quietSpeechBoost = prefs.getBoolean(KEY_QUIET_SPEECH_BOOST, true),
         ramPolicy = RamPolicy.fromId(prefs.getString(KEY_RAM_POLICY, null)),
         computeBackend = ComputeBackend.fromId(prefs.getString(KEY_COMPUTE_BACKEND, null)),
         livePausePipeline = prefs.getBoolean(KEY_LIVE_PIPELINE, true),
@@ -214,6 +220,21 @@ class SettingsRepository(context: Context) {
         _settings.value = _settings.value.copy(autoHideAfterIntentDictation = enabled)
     }
 
+    fun setAutoFadeOverlay(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_FADE_OVERLAY, enabled).apply()
+        _settings.value = _settings.value.copy(autoFadeOverlay = enabled)
+    }
+
+    fun setEdgeSnapOverlay(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EDGE_SNAP_OVERLAY, enabled).apply()
+        _settings.value = _settings.value.copy(edgeSnapOverlay = enabled)
+    }
+
+    fun setQuietSpeechBoost(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUIET_SPEECH_BOOST, enabled).apply()
+        _settings.value = _settings.value.copy(quietSpeechBoost = enabled)
+    }
+
     fun setRamPolicy(policy: RamPolicy) {
         prefs.edit().putString(KEY_RAM_POLICY, policy.id).apply()
         _settings.value = _settings.value.copy(ramPolicy = policy)
@@ -275,6 +296,9 @@ class SettingsRepository(context: Context) {
         private const val KEY_AUTO_LEARN_WORDS = "auto_learn_words"
         private const val KEY_AUTO_SHOW_KEYBOARD = "auto_show_keyboard"
         private const val KEY_AUTO_HIDE_INTENT = "auto_hide_intent"
+        private const val KEY_AUTO_FADE_OVERLAY = "auto_fade_overlay"
+        private const val KEY_EDGE_SNAP_OVERLAY = "edge_snap_overlay"
+        private const val KEY_QUIET_SPEECH_BOOST = "quiet_speech_boost"
         private const val KEY_RAM_POLICY = "ram_policy"
         private const val KEY_COMPUTE_BACKEND = "compute_backend"
         private const val KEY_LIVE_PIPELINE = "live_pause_pipeline"

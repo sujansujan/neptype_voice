@@ -835,6 +835,24 @@ private fun NepTypeAppRoot() {
                                 onCheckedChange = { app.settingsRepository.setAutoHideAfterIntentDictation(it) }
                             )
                             SettingToggleRow(
+                                title = "Auto-fade floating pill when idle",
+                                subtitle = "Gently dims after 3 seconds while you type and wakes instantly on touch",
+                                checked = settings.autoFadeOverlay,
+                                onCheckedChange = { app.settingsRepository.setAutoFadeOverlay(it) }
+                            )
+                            SettingToggleRow(
+                                title = "Snap floating pill to screen edge",
+                                subtitle = "Smoothly docks the pill to the left or right edge when you finish dragging",
+                                checked = settings.edgeSnapOverlay,
+                                onCheckedChange = { app.settingsRepository.setEdgeSnapOverlay(it) }
+                            )
+                            SettingToggleRow(
+                                title = "Quiet-speech auto boost",
+                                subtitle = "Gently boosts soft or whispered voice clips so they still transcribe cleanly",
+                                checked = settings.quietSpeechBoost,
+                                onCheckedChange = { app.settingsRepository.setQuietSpeechBoost(it) }
+                            )
+                            SettingToggleRow(
                                 title = "Haptic feedback",
                                 subtitle = "Pulse on hold, mode switch, cancel, and insert",
                                 checked = settings.hapticsEnabled,

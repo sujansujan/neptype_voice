@@ -111,4 +111,38 @@ class NepaliPunctuationPolisherTest {
             NepaliPunctuationPolisher.normalizeLatinStops("Thik chha...")
         )
     }
+
+    @Test
+    fun usesFullStopWhenDevanagariSentenceEndsWithEnglishWord() {
+        assertEquals(
+            "मेरो phone ready.",
+            NepaliPunctuationPolisher.polish("मेरो phone ready।", isRomanized = false)
+        )
+        assertEquals(
+            "यो sample ready. अब अर्को काम गरौं।",
+            NepaliPunctuationPolisher.polish("यो sample ready। अब अर्को काम गरौं।", isRomanized = false)
+        )
+        assertEquals(
+            "Meeting 5pm.",
+            NepaliPunctuationPolisher.polish("Meeting 5pm।", isRomanized = false)
+        )
+        assertEquals(
+            "त्यो \"done\".",
+            NepaliPunctuationPolisher.normalizeEnglishEndingStops("त्यो \"done\"।")
+        )
+        assertEquals(
+            "मलाई थाहा छैन त्यो ready.",
+            NepaliPunctuationPolisher.polish("मलाई थाहा छैन त्यो ready?", isRomanized = false)
+        )
+        // Sentence ending with Nepali word keeps purna viram even if it contains English words earlier
+        assertEquals(
+            "मेरो phone ready छ।",
+            NepaliPunctuationPolisher.polish("मेरो phone ready छ।", isRomanized = false)
+        )
+        // Pure Devanagari digits keep purna viram
+        assertEquals(
+            "नेपाल २०२६।",
+            NepaliPunctuationPolisher.polish("नेपाल २०२६।", isRomanized = false)
+        )
+    }
 }

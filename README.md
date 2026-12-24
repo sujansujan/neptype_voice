@@ -11,9 +11,10 @@
   - **`शुद्ध` (Pure):** Pure Devanagari Nepali
   - **`Rom` (Smart Romanized):** Uses the sharper Nepali engine and converts cleanly to natural English letters (`Ma ghar janchhu.`), keeping English words intact and always using regular full stops (`.`)
 - **Automatic Punctuation Built Right In:**
-  - Automatically adds full stops (`।` in Devanagari, `.` in Romanized), commas (`,`), question marks (`?`), and exclamation marks (`!`) — no extra punctuation download needed.
+  - Automatically adds full stops (`।` in Devanagari, `.` in Romanized — and `.` whenever a mixed sentence ends with an English word), commas (`,`), question marks (`?`), and exclamation marks (`!`) — no extra punctuation download needed.
   - Smart Nepali grammar rules avoid wrong `?` marks on normal sentences containing `के`, `कहाँ`, `कति`, `कस्तो`, `किन`, or `होइन`.
   - **Pause-to-Split:** Pause briefly between sentences while still holding the button, and the app starts transcribing your finished sentence in the background so the text appears almost instantly when you let go.
+  - **Quiet-Speech Auto Boost:** Gently lifts soft or whispered speech so it still transcribes cleanly without amplifying background silence.
 - **Learns Your Words Automatically (100% Private):**
   - If you fix a misheard name or custom word twice right after voice typing, NepType Voice automatically remembers it in your **Personal Dictionary** (tagged `Auto`) so it spells it right next time.
   - Everything stays strictly on your phone — nothing is ever uploaded, and you can delete any word or turn auto-learning off in **Setup**.
@@ -22,6 +23,7 @@
   - Uses **0% CPU when idle** and automatically frees memory after 2 minutes of inactivity (customizable in Setup).
 - **Thoughtful Floating Mic Button:**
   - Appears automatically **only when your keyboard opens**, stays cleanly above your keyboard without covering suggestions, and disappears right away when your keyboard closes.
+  - Gently **dims after 3 seconds** while you type manually (wakes up instantly on touch) and smoothly **snaps to the left or right edge** when you drag it.
   - **Hold to speak**, **slide left to cancel**, or tap while transcribing to stop.
   - Automatically pauses your music/video while you hold the mic and resumes when you let go.
   - Works in WhatsApp, Messenger, Notes, Chrome, and any other app — with instant popup and instant hide right alongside your keyboard.

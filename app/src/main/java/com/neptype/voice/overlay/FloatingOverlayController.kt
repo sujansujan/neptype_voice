@@ -2,6 +2,7 @@ package com.neptype.voice.overlay
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -97,6 +99,9 @@ class FloatingOverlayController(
     private var activeTranscribeJob: Job? = null
     private var settingsJob: Job? = null
     private var hudHideRunnable: Runnable? = null
+    private var idleFadeRunnable: Runnable? = null
+    private var edgeSnapAnimator: ValueAnimator? = null
+    private var isDraggingPill = false
 
     // Live pause-pipelined dictation state (transcribes completed clauses while still holding mic)
     private var pipelineChannel: Channel<FloatArray>? = null
@@ -155,12 +160,14 @@ class FloatingOverlayController(
 
         try {
             windowManager.addView(pill, params)
+            pill.alpha = 1.0f
             pillContainer = pill
             pillParams = params
             isShowing = true
             OverlayCoordinator.setOverlayVisible(true)
             engine.onOverlayShown()
             startObservingSettings()
+            scheduleIdleFade()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to add floating overlay window", e)
         }
@@ -175,10 +182,14 @@ class FloatingOverlayController(
             isHoldingMic = false
             stopMicGuardService()
         }
+        isShowing = false
         imeNudged = false
         preNudgeY = Int.MIN_VALUE
         settingsJob?.cancel()
         settingsJob = null
+        cancelIdleFade()
+        cancelEdgeSnap()
+        isDraggingPill = false
         dismissHud()
 
         val view = pillContainer
@@ -187,7 +198,6 @@ class FloatingOverlayController(
         modeButton = null
         micView = null
         closeButton = null
-        isShowing = false
         OverlayCoordinator.setOverlayVisible(false)
         engine.onOverlayHidden()
 
@@ -250,8 +260,88 @@ class FloatingOverlayController(
         settingsJob = scope.launch {
             settings.settings.collectLatest { s ->
                 updateModeBadge(s.activeMode)
+                if (!s.autoFadeOverlay) {
+                    wakePill(scheduleFadeAgain = false)
+                } else if (isShowing && !isHoldingMic && !isTranscribing && !isDraggingPill && !isHudAttached) {
+                    scheduleIdleFade()
+                }
             }
         }
+    }
+
+    private fun cancelIdleFade() {
+        idleFadeRunnable?.let { mainHandler.removeCallbacks(it) }
+        idleFadeRunnable = null
+        pillContainer?.animate()?.cancel()
+    }
+
+    private fun wakePill(scheduleFadeAgain: Boolean = false) {
+        cancelIdleFade()
+        pillContainer?.alpha = 1.0f
+        if (scheduleFadeAgain) {
+            scheduleIdleFade()
+        }
+    }
+
+    private fun scheduleIdleFade() {
+        cancelIdleFade()
+        if (!isShowing || !settings.current.autoFadeOverlay) return
+        if (isHoldingMic || isTranscribing || isDraggingPill || isHudAttached) return
+        val r = Runnable {
+            val pill = pillContainer ?: return@Runnable
+            if (isShowing && settings.current.autoFadeOverlay && !isHoldingMic && !isTranscribing && !isDraggingPill && !isHudAttached) {
+                pill.animate().alpha(IDLE_PILL_ALPHA).setDuration(IDLE_FADE_ANIM_MS).start()
+            }
+        }
+        idleFadeRunnable = r
+        mainHandler.postDelayed(r, IDLE_FADE_DELAY_MS)
+    }
+
+    private fun cancelEdgeSnap() {
+        edgeSnapAnimator?.cancel()
+        edgeSnapAnimator = null
+    }
+
+    private fun finishPillDrag(params: WindowManager.LayoutParams) {
+        isDraggingPill = false
+        if (!settings.current.edgeSnapOverlay) {
+            settings.saveOverlayPosition(params.x, params.y)
+            scheduleIdleFade()
+            return
+        }
+
+        val metrics = context.resources.displayMetrics
+        val margin = dp(8)
+        val rootW = pillContainer?.width?.takeIf { it > 0 } ?: dp(140)
+        val leftX = margin
+        val rightX = (metrics.widthPixels - rootW - margin).coerceAtLeast(margin)
+        val centerX = params.x + rootW / 2
+        val targetX = if (centerX < metrics.widthPixels / 2) leftX else rightX
+
+        // Save final destination right away so position is preserved even if keyboard closes mid-snap
+        settings.saveOverlayPosition(targetX, params.y)
+
+        if (abs(params.x - targetX) <= dp(2)) {
+            params.x = targetX
+            runCatching { windowManager.updateViewLayout(pillContainer, params) }
+            scheduleIdleFade()
+            return
+        }
+
+        cancelEdgeSnap()
+        edgeSnapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
+            duration = EDGE_SNAP_ANIM_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val container = pillContainer ?: return@addUpdateListener
+                val p = pillParams ?: return@addUpdateListener
+                if (!isShowing || isDraggingPill) return@addUpdateListener
+                p.x = anim.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(container, p) }
+            }
+            start()
+        }
+        scheduleIdleFade()
     }
 
     private fun updateModeBadge(mode: NepaliMode) {
@@ -271,6 +361,7 @@ class FloatingOverlayController(
 
     private fun showHud(message: String, borderColor: Int, autoHideMs: Long?) {
         if (!isShowing) return
+        wakePill(scheduleFadeAgain = false)
         if (isHudAttached && message == lastHudText && borderColor == lastHudBorderColor && autoHideMs == null) {
             return
         }
@@ -372,6 +463,7 @@ class FloatingOverlayController(
         hudParams = null
         lastHudText = ""
         lastHudBorderColor = 0
+        scheduleIdleFade()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -443,6 +535,7 @@ class FloatingOverlayController(
                 marginStart = dp(2)
             }
             setOnClickListener {
+                wakePill(scheduleFadeAgain = false)
                 performHapticTick()
                 onDismissRequested()
             }
@@ -466,6 +559,9 @@ class FloatingOverlayController(
             val params = pillParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelEdgeSnap()
+                    isDraggingPill = true
+                    wakePill(scheduleFadeAgain = false)
                     initialX = params.x
                     initialY = params.y
                     downRawX = event.rawX
@@ -477,7 +573,7 @@ class FloatingOverlayController(
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    settings.saveOverlayPosition(params.x, params.y)
+                    finishPillDrag(params)
                     true
                 }
                 else -> false
@@ -498,6 +594,8 @@ class FloatingOverlayController(
             val params = pillParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelEdgeSnap()
+                    wakePill(scheduleFadeAgain = false)
                     initialX = params.x
                     initialY = params.y
                     downRawX = event.rawX
@@ -510,21 +608,24 @@ class FloatingOverlayController(
                     val dy = event.rawY - downRawY
                     if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragging = true
+                        isDraggingPill = true
                     }
                     if (dragging) {
                         movePillTo(params, initialX + dx.toInt(), initialY + dy.toInt())
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragging) {
-                        settings.saveOverlayPosition(params.x, params.y)
-                    } else if (!isHoldingMic && !isTranscribing) {
+                        finishPillDrag(params)
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP && !isHoldingMic && !isTranscribing) {
                         // Instant synchronous visual update (<1ms) before persisting/HUD
                         val next = settings.cycleMode()
                         updateModeBadge(next)
                         performHapticTick()
                         showHud(next.displayName, COLOR_SIMRIK_CRIMSON, autoHideMs = 1100L)
+                    } else {
+                        scheduleIdleFade()
                     }
                     true
                 }
@@ -552,6 +653,8 @@ class FloatingOverlayController(
         view.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelEdgeSnap()
+                    wakePill(scheduleFadeAgain = false)
                     if (isTranscribing) {
                         engine.requestAbort()
                         performHapticTick()
@@ -903,6 +1006,10 @@ class FloatingOverlayController(
 
     companion object {
         private const val TAG = "NepTypeOverlay"
+        private const val IDLE_FADE_DELAY_MS = 3_000L
+        private const val IDLE_FADE_ANIM_MS = 260L
+        private const val IDLE_PILL_ALPHA = 0.42f
+        private const val EDGE_SNAP_ANIM_MS = 180L
         private val COLOR_SIMRIK_CRIMSON = Color.parseColor("#DC143C")
         private val COLOR_HIMALAYAN_BLUE_LIGHT = Color.parseColor("#2B6CE4")
     }

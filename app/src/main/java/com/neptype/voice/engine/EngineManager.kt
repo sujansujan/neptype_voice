@@ -3,6 +3,7 @@ package com.neptype.voice.engine
 import android.content.Context
 import android.util.Log
 import com.neptype.voice.audio.AudioClauseSplitter
+import com.neptype.voice.audio.AudioNormalizer
 import com.neptype.voice.data.AppSettings
 import com.neptype.voice.data.ComputeBackend
 import com.neptype.voice.data.DictionaryRepository
@@ -154,6 +155,11 @@ class EngineManager(
                     wasTruncated = false
                 )
             }
+            val preparedPcm = if (curSettings.quietSpeechBoost) {
+                AudioNormalizer.normalizeQuietSpeech(trimmed)
+            } else {
+                trimmed
+            }
 
             val startNs = System.nanoTime()
             val useSmartRomanized = (mode == NepaliMode.ROMANIZED && curSettings.smartRomanizedPipeline)
@@ -164,7 +170,7 @@ class EngineManager(
 
             val nativeRes = NativeTranscribeEngine.nativeTranscribe(
                 handle = nativeHandle,
-                pcm = trimmed,
+                pcm = preparedPcm,
                 language = asrMode.languageCode,
                 itnMode = asrMode.itnMode
             )
@@ -257,9 +263,14 @@ class EngineManager(
             var anyTruncated = false
 
             for (clausePcm in clauses) {
+                val preparedClause = if (curSettings.quietSpeechBoost) {
+                    AudioNormalizer.normalizeQuietSpeech(clausePcm)
+                } else {
+                    clausePcm
+                }
                 val nativeRes = NativeTranscribeEngine.nativeTranscribe(
                     handle = nativeHandle,
-                    pcm = clausePcm,
+                    pcm = preparedClause,
                     language = asrMode.languageCode,
                     itnMode = asrMode.itnMode
                 )
@@ -419,6 +430,8 @@ class EngineManager(
         }
         if (latinOnly) {
             piece = NepaliPunctuationPolisher.normalizeLatinStops(piece)
+        } else {
+            piece = NepaliPunctuationPolisher.normalizeEnglishEndingStops(piece)
         }
         if (dictRules.isNotEmpty()) {
             piece = DictionaryRepository.applyRules(piece, dictRules)

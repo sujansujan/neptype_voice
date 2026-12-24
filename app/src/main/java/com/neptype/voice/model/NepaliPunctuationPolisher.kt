@@ -48,12 +48,16 @@ object NepaliPunctuationPolisher {
         RegexOption.IGNORE_CASE
     )
 
+    private val englishEndingStopRegex = Regex(
+        "([A-Za-z0-9'’\\-]*[A-Za-z][A-Za-z0-9'’\\-]*[\"'”’\\)\\]]*)\\s*[।॥|｜᱾۔]+"
+    )
+
     fun polish(input: String, isRomanized: Boolean): String {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return ""
 
         // In Latin/Romanized mode, always use ASCII full stop '.' instead of Devanagari danda (। / ॥).
-        val normalized = if (isRomanized) normalizeLatinStops(trimmed) else trimmed
+        val normalized = if (isRomanized) normalizeLatinStops(trimmed) else normalizeEnglishEndingStops(trimmed)
 
         // Split into sentence-like chunks while keeping their ending punctuation
         val sentenceRegex = Regex("[^।.!?]+[।.!?]*")
@@ -68,7 +72,25 @@ object NepaliPunctuationPolisher {
         }
 
         val result = rebuilt.toString().trim()
-        return if (isRomanized) capitalizeLatinSentences(normalizeLatinStops(result)) else result
+        return if (isRomanized) {
+            capitalizeLatinSentences(normalizeLatinStops(result))
+        } else {
+            normalizeEnglishEndingStops(result)
+        }
+    }
+
+    /**
+     * In Mixed / Devanagari output, replaces Devanagari danda (। / ॥) or pipe (|) with a
+     * regular full stop '.' whenever a sentence ends with an English/Latin word
+     * (e.g. "मेरो phone ready।" -> "मेरो phone ready.").
+     */
+    fun normalizeEnglishEndingStops(text: String): String {
+        if (text.isEmpty()) return text
+        val hasIndicOrBarStop = text.any {
+            it == '।' || it == '॥' || it == '|' || it == '｜' || it == '᱾' || it == '۔'
+        }
+        if (!hasIndicOrBarStop) return text
+        return englishEndingStopRegex.replace(text, "$1.")
     }
 
     fun normalizeLatinStops(text: String): String {
@@ -91,7 +113,7 @@ object NepaliPunctuationPolisher {
         val endChar = sentence.lastOrNull()
         val hasTerminal = endChar == '।' || endChar == '.' || endChar == '?' || endChar == '!'
         val body = if (hasTerminal) sentence.dropLast(1).trimEnd() else sentence
-        val defaultStop = if (isRomanized || isPredominantlyLatin(body)) "." else "।"
+        val defaultStop = if (isRomanized || isPredominantlyLatin(body) || endsWithEnglishWord(body)) "." else "।"
 
         val hasNonQuestionGuard = nonQuestionGuardsDeva.containsMatchIn(body) ||
             nonQuestionGuardsLatin.containsMatchIn(body)
@@ -128,6 +150,14 @@ object NepaliPunctuationPolisher {
         }
 
         return sentence
+    }
+
+    private fun endsWithEnglishWord(text: String): Boolean {
+        val trimmed = text.trimEnd { it.isWhitespace() || it in "\"'”’)]}" }
+        if (trimmed.isEmpty()) return false
+        val lastToken = trimmed.substringAfterLast(' ').substringAfterLast('\n')
+        return lastToken.any { it in 'A'..'Z' || it in 'a'..'z' } &&
+            lastToken.none { it in '\u0900'..'\u097F' }
     }
 
     private fun isPredominantlyLatin(text: String): Boolean {
