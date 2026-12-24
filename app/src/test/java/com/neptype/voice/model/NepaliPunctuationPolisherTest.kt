@@ -160,7 +160,7 @@ class NepaliPunctuationPolisherTest {
             NepaliPunctuationPolisher.polish("के छ आजको plan?।", isRomanized = false)
         )
         assertEquals(
-            "ल' ल Good Night. almond र बनानाको cake बनाएर खायो भने चाहिँ।",
+            "ल ल Good Night. almond र बनानाको cake बनाएर खायो भने चाहिँ।",
             NepaliPunctuationPolisher.polish(
                 "ल' ल Good Night। almond र बनानाको cake बनाएर खायो भने चाहिँ।",
                 isRomanized = false
@@ -173,6 +173,45 @@ class NepaliPunctuationPolisherTest {
         assertEquals(
             "जिरा मसाला for home.",
             NepaliPunctuationPolisher.polish("जिरा मसाला for home।", isRomanized = false)
+        )
+    }
+
+    @Test
+    fun cleansStrayBracketsApostrophesHyphensAndFalseFutureQuestions() {
+        // Stray unmatched '(' from Cadence-Fast
+        assertEquals(
+            "Bholi herera kinnuhola, measure gareko chhaina, bholi herera matrai kinne garne ho.",
+            NepaliPunctuationPolisher.polish(
+                "Bholi herera kinnuhola( measure gareko chhaina, bholi herera matrai kinne garne ho.",
+                isRomanized = true
+            )
+        )
+        // Stray apostrophe attached to Devanagari + English ending full stop
+        assertEquals(
+            "ल ल Good Night.",
+            NepaliPunctuationPolisher.polish("ल' ल Good Night।", isRomanized = false)
+        )
+        // Reduplicated hyphen tightened, stray non-reduplicated hyphens cleaned
+        assertEquals(
+            "तातो-तातो खानु।",
+            NepaliPunctuationPolisher.polish("तातो- तातो खानु।", isRomanized = false)
+        )
+        assertEquals(
+            "ए काली ए बुढी, तिमीलाई रुघा लाग्यो।",
+            NepaliPunctuationPolisher.polish("ए काली- ए- बुढी, तिमीलाई रुघा लाग्यो।", isRomanized = false)
+        )
+        // False '?' on 1st-person Nepali future statements demoted, real question preserved
+        assertEquals(
+            "Bholi herera kinaula.",
+            NepaliPunctuationPolisher.polish("Bholi herera kinaula?", isRomanized = true)
+        )
+        assertEquals(
+            "Aaja nakin bholi herera kinaula.",
+            NepaliPunctuationPolisher.polish("Aaja nakin bholi herera kinaula?", isRomanized = true)
+        )
+        assertEquals(
+            "कहिले किनौँला?",
+            NepaliPunctuationPolisher.polish("कहिले किनौँला?", isRomanized = false)
         )
     }
 }

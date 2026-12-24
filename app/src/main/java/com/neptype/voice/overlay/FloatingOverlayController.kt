@@ -34,6 +34,7 @@ import com.neptype.voice.NepTypeApplication
 import com.neptype.voice.R
 import com.neptype.voice.audio.AudioFocusHelper
 import com.neptype.voice.audio.PcmAudioRecorder
+import com.neptype.voice.model.ClauseJoiner
 import com.neptype.voice.model.NepaliMode
 import com.neptype.voice.service.OverlayForegroundService
 import kotlinx.coroutines.CoroutineScope
@@ -854,7 +855,7 @@ class FloatingOverlayController(
                     pJob?.join()
                     engine.finishPipelinedSession()
                     val waitMs = (System.nanoTime() - releaseNs) / 1_000_000L
-                    val text = pipelineParts.joinToString(" ").trim()
+                    val text = ClauseJoiner.join(pipelineParts)
                     val errMsg = pipelineError.get()
                     val aborted = pipelineAborted
                     pipelineParts.clear()

@@ -48,6 +48,18 @@ object NepaliPunctuationPolisher {
         RegexOption.IGNORE_CASE
     )
 
+    // 1st-person Nepali future/intention verbs ("किनौँला", "जाऔँला", "kinaula", "bhetaula")
+    // are declarative statements unless paired with an explicit question word.
+    private val futureDeclarativeDeva = Regex("(औँला|औंला|उँला|उंला|नेछु|नेछौँ|नेछौं)\\s*$")
+    private val futureDeclarativeLatin = Regex("\\b\\w*(aula|aaula|unla|nechhu|nechhau)\\s*$", RegexOption.IGNORE_CASE)
+    private val explicitQuestionWordDeva = Regex("(?:^|[\\s,])(के|कहाँ|कहिले|किन|कति|कस्तो|कुन|को)(?:[\\s,]|$)")
+    private val explicitQuestionWordLatin = Regex("\\b(ke|kaha|kahile|kina|kati|kasto|kun|ko)\\b", RegexOption.IGNORE_CASE)
+
+    // Noisy punctuation artifacts from Cadence-Fast on casual speech
+    private val devaApostropheRegex = Regex("([\\u0900-\\u097F])'+|'+([\\u0900-\\u097F])")
+    private val reduplicatedHyphenRegex = Regex("([\\u0900-\\u097F]+)-\\s+\\1(?=$|[\\s,।.!?])")
+    private val strayDevaHyphenSpaceRegex = Regex("([\\u0900-\\u097F])-\\s+")
+
     private val englishEndingStopRegex = Regex(
         "([A-Za-z0-9'’\\-]*[A-Za-z][A-Za-z0-9'’\\-]*[\"'”’\\)\\]]*)\\s*[।॥|｜᱾۔]+"
     )
@@ -57,7 +69,7 @@ object NepaliPunctuationPolisher {
     private val duplicateIndicStopRegex = Regex("([।॥])\\s*[।॥|｜᱾۔.]+")
 
     fun polish(input: String, isRomanized: Boolean): String {
-        val trimmed = input.trim()
+        val trimmed = cleanNoisyPunctuation(input.trim())
         if (trimmed.isEmpty()) return ""
 
         // Clean stacked stops (e.g. ".।", "?।", "।।") and apply script-appropriate stop normalization.
@@ -85,6 +97,42 @@ object NepaliPunctuationPolisher {
         } else {
             normalizeEnglishEndingStops(result)
         }
+    }
+
+    /**
+     * Cleans stray unmatched brackets ('kinnuhola('), stray apostrophes on Devanagari
+     * ("ल' ल"), and dangling space-after-hyphen artifacts ("ए काली- ए- बुढी", "तातो- तातो").
+     */
+    fun cleanNoisyPunctuation(text: String): String {
+        if (text.isEmpty()) return text
+        var out = text
+
+        // 1. Strip stray ASCII apostrophes attached directly to Devanagari letters (never valid in Devanagari)
+        if (out.contains('\'')) {
+            out = devaApostropheRegex.replace(out) { m ->
+                m.groupValues[1].ifEmpty { m.groupValues[2] }
+            }
+        }
+
+        // 2. Fix reduplicated Nepali hyphens ("तातो- तातो" -> "तातो-तातो") and remove stray "word- " hyphens
+        if (out.contains('-')) {
+            out = reduplicatedHyphenRegex.replace(out, "$1-$1")
+            out = strayDevaHyphenSpaceRegex.replace(out, "$1 ")
+        }
+
+        // 3. Remove unmatched '(' or ')' (e.g. "kinnuhola( measure" -> "kinnuhola, measure")
+        if (out.contains('(') || out.contains(')')) {
+            val openCount = out.count { it == '(' }
+            val closeCount = out.count { it == ')' }
+            if (openCount != closeCount) {
+                out = out
+                    .replace(Regex("(\\S)\\(\\s+"), "$1, ")
+                    .replace("(", "")
+                    .replace(")", "")
+            }
+        }
+
+        return out.replace(Regex("[ \\t]{2,}"), " ").trim()
     }
 
     /**
@@ -144,12 +192,21 @@ object NepaliPunctuationPolisher {
         val isExclamation = exclamationDeva.containsMatchIn(body) ||
             exclamationLatin.containsMatchIn(body)
 
-        // 1. Demote false-positive '?' on indirect/causal/exclamation clauses
+        // 1. Demote false-positive '?' on indirect/causal/exclamation/1st-person-future clauses
         if (endChar == '?') {
             if (isExclamation) {
                 return "$body!"
             }
             if (hasNonQuestionGuard) {
+                return "$body$defaultStop"
+            }
+            val isFutureDecl = futureDeclarativeDeva.containsMatchIn(body) ||
+                futureDeclarativeLatin.containsMatchIn(body)
+            val hasExplicitQ = explicitQuestionWordDeva.containsMatchIn(body) ||
+                explicitQuestionWordLatin.containsMatchIn(body)
+            val isTagQ = tagQuestionEndDeva.containsMatchIn(body) ||
+                tagQuestionEndLatin.containsMatchIn(body)
+            if (isFutureDecl && !hasExplicitQ && !isTagQ) {
                 return "$body$defaultStop"
             }
             return sentence

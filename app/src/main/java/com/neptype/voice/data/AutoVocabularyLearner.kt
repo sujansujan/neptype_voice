@@ -220,7 +220,7 @@ class AutoVocabularyLearner(
                     val t = obj.optString("to", "").trim()
                     val c = obj.optInt("count", 1)
                     val ts = obj.optLong("ts", 0L)
-                    if (f.isNotEmpty() && t.isNotEmpty()) {
+                    if (f.isNotEmpty() && t.isNotEmpty() && f.lowercase() !in STOPWORDS) {
                         add(Candidate(f, t, c, ts))
                     }
                 }
@@ -261,14 +261,26 @@ class AutoVocabularyLearner(
             "her", "was", "one", "our", "out", "has", "his", "how", "man", "new",
             "now", "old", "see", "two", "way", "who", "did", "its", "let", "put",
             "say", "she", "too", "use", "this", "that", "with", "from", "have",
-            // Romanized Nepali particles/auxiliaries
+            // Romanized Nepali particles, pronouns, time/common words (never hijack everyday words)
             "chha", "chhu", "chhan", "ho", "hoina", "haina", "pani", "tara", "ani",
             "aba", "tyo", "yo", "ma", "ko", "le", "lai", "bata", "ke", "kina",
             "kaha", "kati", "kasto", "ni", "ta", "na", "ra", "ki", "hai", "tapai", "timi",
-            // Devanagari particles/auxiliaries
+            "kahile", "kun", "kehi", "kohi", "aaja", "bholi", "hijo", "parsi",
+            "ahile", "pahile", "tyaha", "yaha", "jaha", "mero", "timro", "hamro",
+            "malai", "timilai", "hamilai", "sabai", "dherai", "thorai", "ramro", "thik",
+            "kura", "kam", "ghar", "manchhe", "bhayo", "thiyo", "hunchha", "garchha",
+            "gayo", "aayo", "garne", "jane", "aaune", "khana", "khane", "matra", "matrai",
+            "pachhi", "aghi", "chahi", "hola", "hunna", "thaha", "sanchai", "namaste", "hajur",
+            // Devanagari particles, pronouns, time/common words
             "छ", "छु", "छन्", "हो", "होइन", "हैन", "पनि", "तर", "अनि", "अब",
             "त्यो", "यो", "म", "को", "ले", "लाई", "बाट", "के", "किन", "कहाँ",
-            "कति", "कस्तो", "नि", "त", "न", "र", "कि", "है", "तपाईं", "तिमी"
+            "कति", "कस्तो", "नि", "त", "न", "र", "कि", "है", "तपाईं", "तिमी",
+            "कहिले", "कुन", "केही", "कोही", "आज", "भोलि", "हिजो", "पर्सि",
+            "अहिले", "पहिले", "त्यहाँ", "यहाँ", "जहाँ", "मेरो", "तिम्रो", "हाम्रो",
+            "मलाई", "तिमीलाई", "हामीलाई", "सबै", "धेरै", "थोरै", "राम्रो", "ठीक", "ठिक",
+            "कुरा", "काम", "घर", "मान्छे", "भयो", "थियो", "हुन्छ", "गर्छ",
+            "गयो", "आयो", "गर्ने", "जाने", "आउने", "खाना", "खाने", "मात्र", "मात्रै",
+            "पछि", "अघि", "चाहिँ", "होला", "हुन्न", "थाहा", "सञ्चै", "नमस्ते", "हजुर"
         )
 
         internal fun extractEditedSlice(fullText: String, prefix: String, suffix: String): String {

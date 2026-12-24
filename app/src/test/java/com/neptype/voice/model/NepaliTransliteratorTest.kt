@@ -53,4 +53,15 @@ class NepaliTransliteratorTest {
         val out = NepaliTransliterator.toRomanized(input)
         assertEquals("Namaste. Tapailai kasto chha? Ma sanchai chhu!", out)
     }
+
+    @Test
+    fun keepsFinalAOnNepaliConjunctiveParticiplesAndNaturalWords() {
+        assertEquals(
+            "Bholi herera, measure garera, ani tyaspachhi banaera kinaula.",
+            NepaliTransliterator.toRomanized("भोलि हेरेर, measure गरेर, अनि त्यसपछि बनाएर किनौँला।")
+        )
+        assertEquals("Napera kinera.", NepaliTransliterator.toRomanized("नापेर किनेर।"))
+        // Single-syllable nouns ending in -ेर still drop final 'a'
+        assertEquals("Sher ra ghar.", NepaliTransliterator.toRomanized("शेर र घर।"))
+    }
 }

@@ -9,6 +9,7 @@ import com.neptype.voice.data.ComputeBackend
 import com.neptype.voice.data.DictionaryRepository
 import com.neptype.voice.data.RamPolicy
 import com.neptype.voice.data.SettingsRepository
+import com.neptype.voice.model.ClauseJoiner
 import com.neptype.voice.model.NepaliMode
 import com.neptype.voice.model.NepaliPunctuationPolisher
 import com.neptype.voice.model.NepaliTransliterator
@@ -318,7 +319,7 @@ class EngineManager(
                 }
             }
 
-            val cleaned = finalParts.joinToString(" ").trim()
+            val cleaned = ClauseJoiner.join(finalParts)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             refreshReadyStateLocked()
 

@@ -185,6 +185,21 @@ object NepaliTransliterator {
         "चाहि" to "chahi",
         "पहिले" to "pahile",
         "अहिले" to "ahile",
+        "अहिलेसम्म" to "ahilesamma",
+        "अघि" to "aghi",
+        "अगाडि" to "agadi",
+        "पछाडि" to "pachhadi",
+        "त्यसपछि" to "tyaspachhi",
+        "यसपछि" to "yaspachhi",
+        "त्यसैले" to "tyasaile",
+        "त्यसरी" to "tyasari",
+        "यसरी" to "yasari",
+        "मात्र" to "matra",
+        "मात्रै" to "matrai",
+        "एक्लै" to "eklai",
+        "पक्कै" to "pakkai",
+        "बिहीबार" to "bihibar",
+        "बिहिबार" to "bihibar",
         "आज" to "aaja",
         "भोलि" to "bholi",
         "हिजो" to "hijo",
@@ -480,6 +495,13 @@ object NepaliTransliterator {
                             isEndOfWord && (prevWasHalant || step == 3) -> true
                             // Word-final 'य' keeps 'a' (समय -> samaya, विजय -> bijaya)
                             isEndOfWord && ch == 'य' -> true
+                            // Nepali conjunctive participles ending in -एर / -ेर ALWAYS keep final 'a'
+                            // (हेरेर -> herera, गरेर -> garera, बनाएर -> banaera, नापेर -> napera),
+                            // while 1-syllable nouns like शेर (sher) still drop final 'a'.
+                            isEndOfWord && ch == 'र' && (
+                                word.endsWith("एर") ||
+                                    (word.endsWith("ेर") && syllableCount >= 2)
+                                ) -> true
                             // Normal word-final consonant drops schwa (घर -> ghar, किताब -> kitab, नेपाल -> nepal)
                             isEndOfWord -> false
                             // Non-final consonant keeps 'a'

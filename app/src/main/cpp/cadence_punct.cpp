@@ -721,20 +721,32 @@ bool cadence_punctuate(
     ggml_backend_tensor_get(logits, logits_host.data(), 0, logits_host.size() * sizeof(float));
     ggml_free(ctx);
 
-    // Resolve label ids for sensitivity tuning
+    // Resolve core speech punctuation label ids so sensitivity tuning ONLY boosts
+    // natural speech punctuation (',', '.', '।', '?', '!') and NEVER stray brackets/quotes/hyphens.
     int q_id     = -1;
     int danda_id = -1;
     int dot_id   = -1;
-    for (int j = 0; j < static_cast<int>(p->labels.size()); ++j) {
-        if (p->labels[static_cast<size_t>(j)] == "?") q_id = j;
-        else if (p->labels[static_cast<size_t>(j)] == "\xe0\xa5\xa4") danda_id = j;
-        else if (p->labels[static_cast<size_t>(j)] == ".") dot_id = j;
+    std::vector<uint8_t> is_core_punct(static_cast<size_t>(p->num_labels), 0);
+    for (int j = 1; j < static_cast<int>(p->labels.size()); ++j) {
+        const std::string & lbl = p->labels[static_cast<size_t>(j)];
+        if (lbl == "?") {
+            q_id = j;
+            is_core_punct[static_cast<size_t>(j)] = 1;
+        } else if (lbl == "\xe0\xa5\xa4") {
+            danda_id = j;
+            is_core_punct[static_cast<size_t>(j)] = 1;
+        } else if (lbl == ".") {
+            dot_id = j;
+            is_core_punct[static_cast<size_t>(j)] = 1;
+        } else if (lbl == "," || lbl == "!") {
+            is_core_punct[static_cast<size_t>(j)] = 1;
+        }
     }
 
     // Calibrated word-boundary sensitivity:
     // 0 = Conservative (raw argmax), 1 = Balanced (natural comma recovery, no false ?), 2 = Expressive
-    const float o_penalty = (sensitivity == 1) ? 0.65f : (sensitivity >= 2 ? 1.25f : 0.0f);
-    const float q_boost   = (sensitivity >= 2) ? 0.90f : 0.0f;
+    const float punct_boost = (sensitivity == 1) ? 0.65f : (sensitivity >= 2 ? 1.15f : 0.0f);
+    const float q_boost     = (sensitivity >= 2) ? 0.55f : 0.0f;
 
     auto starts_with_metaspace = [&](int32_t tid) -> bool {
         if (tid < 0 || tid >= static_cast<int32_t>(p->vocab.size())) return false;
@@ -751,14 +763,17 @@ bool cadence_punctuate(
         const bool is_word_end = (i == n_tok - 1) || starts_with_metaspace(token_ids[static_cast<size_t>(i + 1)]);
 
         int   best_j = 0;
-        float best_v = row[0] - (is_word_end ? o_penalty : 0.0f);
+        float best_v = row[0];
         for (int j = 1; j < p->num_labels; ++j) {
             float v = row[j];
+            if (is_word_end && is_core_punct[static_cast<size_t>(j)]) {
+                v += punct_boost;
+            }
             if (is_word_end && i == n_tok - 1 && j == q_id && q_boost > 0.0f) {
                 float stop_ref = -1e9f;
-                if (danda_id >= 0) stop_ref = std::max(stop_ref, row[danda_id]);
-                if (dot_id >= 0)   stop_ref = std::max(stop_ref, row[dot_id]);
-                if (v + q_boost > stop_ref && v > (row[0] - o_penalty - 1.0f)) {
+                if (danda_id >= 0) stop_ref = std::max(stop_ref, row[danda_id] + punct_boost);
+                if (dot_id >= 0)   stop_ref = std::max(stop_ref, row[dot_id] + punct_boost);
+                if (v + q_boost > stop_ref && v > (row[0] - 0.8f)) {
                     v += q_boost;
                 }
             }

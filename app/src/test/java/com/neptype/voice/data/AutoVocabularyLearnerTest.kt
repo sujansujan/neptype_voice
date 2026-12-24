@@ -46,6 +46,20 @@ class AutoVocabularyLearnerTest {
             afterText = "म पनी जान्छु।"
         )
         assertTrue(devaFixes.isEmpty())
+
+        // Common everyday Nepali words like 'kahile' must never be hijacked by a name fix
+        val kahileHijack = AutoVocabularyLearner.extractSafeWordCorrections(
+            beforeText = "Kinisake ni kahile aghi nai maile.",
+            afterText = "Kinisake ni kali aghi nai maile."
+        )
+        assertTrue(kahileHijack.isEmpty())
+
+        // Rare mishearings like 'kalij' -> 'kali' are still safe to learn
+        val kalijFix = AutoVocabularyLearner.extractSafeWordCorrections(
+            beforeText = "Hajur kalij.",
+            afterText = "Hajur kali."
+        )
+        assertEquals(listOf(AutoVocabularyLearner.CorrectionPair("kalij", "kali")), kalijFix)
     }
 
     @Test
