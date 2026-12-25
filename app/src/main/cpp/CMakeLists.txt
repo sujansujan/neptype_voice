@@ -134,6 +134,7 @@ target_include_directories(transcribe PUBLIC "${TRANSCRIBE_CPP_DIR}/include")
 add_library(neptype_jni SHARED
     neptype_jni.cpp
     cadence_punct.cpp
+    gguf_quantize_q4.cpp
 )
 
 if(NEPTYPE_VULKAN_ACTIVE)

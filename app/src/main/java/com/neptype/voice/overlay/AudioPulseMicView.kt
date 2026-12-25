@@ -149,8 +149,8 @@ class AudioPulseMicView(context: Context) : View(context) {
                 canvas.drawArc(spinnerRect, spinnerAngle, 115f, false, spinnerPaint)
                 drawIcon(canvas, stopDrawable, cx, cy, (13 * density).toInt())
 
-                spinnerAngle = (spinnerAngle + 9f) % 360f
-                postInvalidateOnAnimation()
+                spinnerAngle = (spinnerAngle + 14f) % 360f
+                postInvalidateDelayed(33L)
             }
 
             VisualState.SUCCESS -> {

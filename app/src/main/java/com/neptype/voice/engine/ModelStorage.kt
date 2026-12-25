@@ -1,6 +1,7 @@
 package com.neptype.voice.engine
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,8 @@ data class LocalModelFile(
 object ModelStorage {
     const val DEFAULT_MODEL_FILENAME = "indic-transcribe-flex-Q8_0.gguf"
     const val DEFAULT_PUNCTUATOR_FILENAME = "cadence-fast-q8_0.gguf"
+    const val BUNDLED_PUNCTUATOR_ASSET = "models/$DEFAULT_PUNCTUATOR_FILENAME"
+    const val BUNDLED_PUNCTUATOR_URI = "asset://$BUNDLED_PUNCTUATOR_ASSET"
 
     private fun isPunctuatorFile(name: String): Boolean =
         name.contains("cadence", ignoreCase = true) || name.contains("punct", ignoreCase = true)
@@ -49,7 +52,8 @@ object ModelStorage {
 
         return files
             .sortedWith(
-                compareByDescending<File> { it.name.equals(DEFAULT_MODEL_FILENAME, ignoreCase = true) }
+                compareByDescending<File> { it.name.contains("q4_0", ignoreCase = true) }
+                    .thenByDescending { it.name.equals(DEFAULT_MODEL_FILENAME, ignoreCase = true) }
                     .thenByDescending { it.lastModified() }
             )
             .map { LocalModelFile(it, it.name, it.length()) }
@@ -97,48 +101,51 @@ object ModelStorage {
     }
 
     /**
-     * Extracts the APK-bundled cadence-fast-q8_0.gguf once into app storage so native mmap()
-     * works out of the box on fresh installs while still allowing users to import a newer model later.
+     * Opens the APK-bundled Cadence-Fast GGUF as a zero-copy AssetFileDescriptor (uncompressed
+     * in APK via noCompress += "gguf"), avoiding 282 MB of duplicate disk extraction.
      */
-    @Synchronized
-    fun ensureBundledPunctuatorExtracted(context: Context): File? {
-        val existing = listInstalledPunctuators(context).firstOrNull()?.file
-        if (existing != null) {
-            return existing
-        }
-        val assetPath = "models/$DEFAULT_PUNCTUATOR_FILENAME"
-        val dir = modelsDir(context)
-        val target = File(dir, DEFAULT_PUNCTUATOR_FILENAME)
-        if (target.exists() && target.length() > 1024L) {
-            return target
-        }
+    fun openBundledPunctuatorAssetFd(context: Context): AssetFileDescriptor? {
+        return runCatching { context.assets.openFd(BUNDLED_PUNCTUATOR_ASSET) }.getOrNull()
+    }
 
-        val temp = File(dir, "$DEFAULT_PUNCTUATOR_FILENAME.extracting")
-        if (temp.exists()) {
-            temp.delete()
-        }
-
+    fun bundledPunctuatorSizeBytes(context: Context): Long {
         return runCatching {
-            context.assets.open(assetPath).use { input ->
-                FileOutputStream(temp).use { output ->
-                    val buf = ByteArray(2 * 1024 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                    }
-                    output.flush()
-                }
-            }
-            if (target.exists()) target.delete()
-            if (temp.renameTo(target)) target else {
-                temp.delete()
-                null
-            }
-        }.getOrElse {
-            temp.delete()
-            null
+            context.assets.openFd(BUNDLED_PUNCTUATOR_ASSET).use { it.declaredLength }
+        }.getOrDefault(-1L)
+    }
+
+    /**
+     * Deletes any legacy auto-extracted copy of cadence-fast-q8_0.gguf when its byte size
+     * matches the APK asset (reclaiming 282 MB immediately on upgrade while never touching
+     * user-imported custom punctuators).
+     */
+    fun cleanupLegacyExtractedPunctuator(context: Context): Boolean {
+        val assetLen = bundledPunctuatorSizeBytes(context)
+        if (assetLen <= 0L) return false
+        val legacyFile = File(modelsDir(context), DEFAULT_PUNCTUATOR_FILENAME)
+        if (legacyFile.exists() && legacyFile.isFile && legacyFile.length() == assetLen) {
+            return runCatching { legacyFile.delete() }.getOrDefault(false)
         }
+        return false
+    }
+
+    fun canOptimizeToQ4_0(file: File): Boolean {
+        return file.exists() &&
+            file.isFile &&
+            file.length() > 900L * 1024L * 1024L &&
+            !file.name.contains("q4", ignoreCase = true)
+    }
+
+    fun buildOptimizedQ4TargetFile(srcFile: File): File {
+        val base = srcFile.name
+        val dstName = when {
+            base.contains("Q8_0", ignoreCase = true) ->
+                base.replace(Regex("Q8_0", RegexOption.IGNORE_CASE), "Q4_0")
+            base.endsWith(".gguf", ignoreCase = true) ->
+                base.dropLast(5) + "-Q4_0.gguf"
+            else -> "$base-Q4_0.gguf"
+        }
+        return File(srcFile.parentFile ?: srcFile.absoluteFile.parentFile, dstName)
     }
 
     suspend fun importModelFromUri(

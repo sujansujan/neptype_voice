@@ -20,8 +20,9 @@
   - If you fix a misheard name or custom word twice right after voice typing, NepType Voice automatically remembers it in your **Personal Dictionary** (tagged `Auto`) so it spells it right next time.
   - Everything stays strictly on your phone — nothing is ever uploaded, and you can delete any word or turn auto-learning off in **Setup**.
 - **Fast & Battery-Friendly:**
-  - Runs completely on your phone using modern phone processor & graphics acceleration — typically under **half a second** per sentence on modern Android phones.
-  - Uses **0% CPU when idle** and automatically frees memory after 2 minutes of inactivity (customizable in Setup).
+  - Runs completely on your phone using modern phone processor & graphics acceleration with prime-core scheduling — typically under **half a second** per sentence on modern Android phones.
+  - Built-in **one-tap on-device model optimizer (`Q4_0`)** shrinks your imported voice model right on your phone in seconds, saving ~540 MB of storage and ~500 MB of active RAM.
+  - Zero-copy built-in punctuation (no duplicate 282 MB extraction on disk), **0% CPU when idle**, and automatically frees memory after 2 minutes of inactivity (customizable in Setup).
 - **Thoughtful Floating Mic Button:**
   - Appears automatically **only when your keyboard opens**, stays cleanly above your keyboard without covering suggestions, and disappears right away when your keyboard closes.
   - Gently **dims after 3 seconds** while you type manually (wakes up instantly on touch) and smoothly **snaps to the left or right edge** when you drag it.
@@ -44,10 +45,11 @@ To keep app updates small and let you upgrade to newer voice models in the futur
 1. On your phone, open **[Indic-Transcribe-Flex on Hugging Face](https://huggingface.co/TheAnimatrix/indic-transcribe-flex-gguf/tree/main)** *(or just tap **Download Indic-Transcribe-Flex GGUF** inside the app's **Setup** tab)*.
 2. Download **`indic-transcribe-flex-Q8_0.gguf`** (~1.41 GB).
 
-### Step 3 — Import the Model
+### Step 3 — Import (and Optionally Optimize) the Model
 1. Open **NepType Voice** → tap the **Setup** tab at the bottom.
 2. Tap **Import .gguf** and select the `indic-transcribe-flex-Q8_0.gguf` file you downloaded.
 3. Wait a few seconds while it imports. After that, you can delete the copy from your `Downloads` folder to free up space.
+4. *(Optional, Recommended)* Tap **Optimize for Phone (Q4_0)** right in Setup — converts the model on your phone in ~5–10 seconds to save ~540 MB of storage, cut active RAM in half, and speed up transcription!
 
 ### Step 4 — Turn On Permissions
 In the **Dictate** or **Setup** tab:

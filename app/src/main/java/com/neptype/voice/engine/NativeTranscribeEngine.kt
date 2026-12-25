@@ -34,6 +34,10 @@ data class NativeTranscribeResult(
     }
 }
 
+fun interface ModelOptimizeProgressListener {
+    fun onProgress(doneBytes: Long, totalBytes: Long)
+}
+
 object NativeTranscribeEngine {
     const val ITN_DEFAULT = 0
     const val ITN_OFF = 1
@@ -47,6 +51,7 @@ object NativeTranscribeEngine {
     external fun nativeVersion(): String
     external fun nativeGetLastError(): String
     external fun nativeGetGpuInfo(): String
+    external fun nativeSetPrimeCores(cores: IntArray)
     external fun nativeLoadModel(modelPath: String, threads: Int, useMmap: Boolean, backendMode: Int): Long
     external fun nativeGetModelInfo(handle: Long): NativeModelInfo?
     external fun nativeTranscribe(
@@ -60,6 +65,15 @@ object NativeTranscribeEngine {
 
     // Native Cadence-Fast (Gemma-3-270M) Punctuation Restoration
     external fun nativeLoadPunctuator(modelPath: String, threads: Int): Long
+    external fun nativeLoadPunctuatorFd(fd: Int, offset: Long, length: Long, threads: Int): Long
     external fun nativePunctuate(handle: Long, text: String, latinOnly: Boolean, sensitivity: Int): String
     external fun nativeUnloadPunctuator(handle: Long)
+
+    // On-device Q8_0 -> Q4_0 GGUF optimizer (preserves all KV metadata)
+    external fun nativeOptimizeModelQ4_0(
+        srcPath: String,
+        dstPath: String,
+        threads: Int,
+        listener: ModelOptimizeProgressListener?
+    ): Boolean
 }

@@ -15,9 +15,11 @@ import com.neptype.voice.model.NepaliPunctuationPolisher
 import com.neptype.voice.model.NepaliTransliterator
 import com.neptype.voice.model.RomanizedNepaliCleaner
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +55,7 @@ class EngineManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val opMutex = Mutex()
+    private val punctMutex = Mutex()
 
     @Volatile
     private var nativeHandle: Long = 0L
@@ -77,13 +80,17 @@ class EngineManager(
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
     init {
-        runCatching { NativeTranscribeEngine.nativeInitLogging() }
-            .onFailure { Log.e(TAG, "Failed to init native logging", it) }
-        // Extract bundled Cadence-Fast punctuator in background on fresh installs
+        runCatching {
+            NativeTranscribeEngine.nativeInitLogging()
+            NativeTranscribeEngine.nativeSetPrimeCores(PerfCoreDetector.topology.primeCoreIndices)
+        }.onFailure { Log.e(TAG, "Failed to init native engine", it) }
+        // Reclaim legacy 282 MB extracted Cadence-Fast duplicate now that we mmap straight from APK
         scope.launch {
-            val extracted = ModelStorage.ensureBundledPunctuatorExtracted(context)
-            if (extracted != null && settings.current.punctuatorPath.isBlank()) {
-                settings.setPunctuatorPath(extracted.absolutePath)
+            if (ModelStorage.cleanupLegacyExtractedPunctuator(context)) {
+                val cur = settings.current.punctuatorPath
+                if (cur.isNotBlank() && !File(cur).exists()) {
+                    settings.setPunctuatorPath("")
+                }
             }
         }
     }
@@ -94,13 +101,49 @@ class EngineManager(
     }
 
     suspend fun ensureModelLoaded(): Result<NativeModelInfo> = withContext(Dispatchers.IO) {
+        val punctJob = if (settings.current.punctuationEnabled) {
+            scope.async { ensurePunctuatorLoaded() }
+        } else {
+            null
+        }
+        val res = opMutex.withLock {
+            ensureLoadedLocked()
+        }
+        punctJob?.await()
+        if (res.isSuccess) {
+            opMutex.withLock { refreshReadyStateLocked() }
+        }
+        res
+    }
+
+    /**
+     * Optimizes an imported Q8_0 GGUF model to Q4_0 directly on-device (~50% less RAM & storage,
+     * faster ARMv9 KleidiAI I8MM). Unloads active models first so no mmap holds the file open.
+     */
+    suspend fun optimizeModelToQ4_0(
+        srcFile: File,
+        deleteOriginal: Boolean,
+        onProgress: (doneBytes: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
         opMutex.withLock {
-            val res = ensureLoadedLocked()
-            if (res.isSuccess && settings.current.punctuationEnabled) {
-                ensurePunctuatorLoadedLocked()
-                refreshReadyStateLocked()
+            unloadLocked()
+            val dstFile = ModelStorage.buildOptimizedQ4TargetFile(srcFile)
+            val threads = PerfCoreDetector.resolveThreadCount(settings.current.cpuThreads)
+            val ok = NativeTranscribeEngine.nativeOptimizeModelQ4_0(
+                srcPath = srcFile.absolutePath,
+                dstPath = dstFile.absolutePath,
+                threads = threads,
+                listener = ModelOptimizeProgressListener { done, total -> onProgress(done, total) }
+            )
+            if (!ok || !dstFile.exists() || dstFile.length() <= 1024L) {
+                val err = NativeTranscribeEngine.nativeGetLastError().ifBlank { "Model optimization failed" }
+                return@withLock Result.failure(IllegalStateException(err))
             }
-            res
+            settings.setModelPath(dstFile.absolutePath)
+            if (deleteOriginal && srcFile.absolutePath != dstFile.absolutePath) {
+                runCatching { srcFile.delete() }
+            }
+            Result.success(dstFile)
         }
     }
 
@@ -167,7 +210,12 @@ class EngineManager(
             val asrMode = if (useSmartRomanized) NepaliMode.MIXED_DEVANAGARI else mode
             val shouldPunctuate = curSettings.punctuationEnabled &&
                 (mode != NepaliMode.ROMANIZED || curSettings.punctuateRomanized)
-            val punctReady = shouldPunctuate && ensurePunctuatorLoadedLocked()
+            // Load Cadence-Fast concurrently while ASR runs so cold-start punctuation adds 0ms wait!
+            val punctLoadDeferred: Deferred<Boolean>? = if (shouldPunctuate && punctuatorHandle == 0L) {
+                scope.async { ensurePunctuatorLoaded() }
+            } else {
+                null
+            }
 
             val nativeRes = NativeTranscribeEngine.nativeTranscribe(
                 handle = nativeHandle,
@@ -196,6 +244,12 @@ class EngineManager(
                     wasTruncated = false,
                     errorMessage = nativeRes.statusMessage.ifBlank { "Transcription error (${nativeRes.statusCode})" }
                 )
+            }
+
+            val punctReady = if (shouldPunctuate) {
+                punctLoadDeferred?.await() ?: ensurePunctuatorLoaded()
+            } else {
+                false
             }
 
             val piece = postProcessClauseLocked(
@@ -258,7 +312,13 @@ class EngineManager(
             val asrMode = if (useSmartRomanized) NepaliMode.MIXED_DEVANAGARI else mode
             val shouldPunctuate = curSettings.punctuationEnabled &&
                 (mode != NepaliMode.ROMANIZED || curSettings.punctuateRomanized)
-            val punctReady = shouldPunctuate && ensurePunctuatorLoadedLocked()
+            // Hide cold-start punctuator load behind ASR inference!
+            val punctLoadDeferred: Deferred<Boolean>? = if (shouldPunctuate && punctuatorHandle == 0L) {
+                scope.async { ensurePunctuatorLoaded() }
+            } else {
+                null
+            }
+            var punctReadyResolved: Boolean? = if (!shouldPunctuate) false else null
 
             val finalParts = ArrayList<String>(clauses.size)
             var anyTruncated = false
@@ -304,6 +364,10 @@ class EngineManager(
 
                 if (nativeRes.wasTruncated) {
                     anyTruncated = true
+                }
+
+                val punctReady = punctReadyResolved ?: (punctLoadDeferred?.await() ?: ensurePunctuatorLoaded()).also {
+                    punctReadyResolved = it
                 }
 
                 val piece = postProcessClauseLocked(
@@ -503,35 +567,49 @@ class EngineManager(
         return Result.success(info)
     }
 
-    private fun ensurePunctuatorLoadedLocked(): Boolean {
+    private suspend fun ensurePunctuatorLoaded(): Boolean = punctMutex.withLock {
         val currentSettings = settings.current
-        val pFile = ModelStorage.findBestAvailablePunctuator(context, currentSettings.punctuatorPath)
-            ?: ModelStorage.ensureBundledPunctuatorExtracted(context)
-            ?: return false
-
-        if (currentSettings.punctuatorPath != pFile.absolutePath) {
-            settings.setPunctuatorPath(pFile.absolutePath)
-        }
-
         val effectiveThreads = PerfCoreDetector.resolveThreadCount(currentSettings.cpuThreads)
+
+        // 1. Prefer custom user-imported punctuator file on disk if present
+        val diskFile = ModelStorage.findBestAvailablePunctuator(context, currentSettings.punctuatorPath)
+        val desiredId = diskFile?.absolutePath ?: ModelStorage.BUNDLED_PUNCTUATOR_URI
+
         val needsReload = punctuatorHandle == 0L ||
-            loadedPunctuatorPath != pFile.absolutePath ||
+            loadedPunctuatorPath != desiredId ||
             loadedPunctuatorThreads != effectiveThreads
 
         if (!needsReload) {
-            return true
+            return@withLock true
         }
 
         unloadPunctuatorLocked()
-        val h = NativeTranscribeEngine.nativeLoadPunctuator(pFile.absolutePath, effectiveThreads)
+
+        val h = if (diskFile != null) {
+            if (currentSettings.punctuatorPath != diskFile.absolutePath) {
+                settings.setPunctuatorPath(diskFile.absolutePath)
+            }
+            NativeTranscribeEngine.nativeLoadPunctuator(diskFile.absolutePath, effectiveThreads)
+        } else {
+            // Zero-copy mmap straight from uncompressed APK asset (saves 282 MB disk storage!)
+            ModelStorage.openBundledPunctuatorAssetFd(context)?.use { afd ->
+                NativeTranscribeEngine.nativeLoadPunctuatorFd(
+                    fd = afd.parcelFileDescriptor.fd,
+                    offset = afd.startOffset,
+                    length = afd.declaredLength,
+                    threads = effectiveThreads
+                )
+            } ?: 0L
+        }
+
         if (h == 0L) {
             Log.w(TAG, "Failed to load Cadence-Fast punctuator: ${NativeTranscribeEngine.nativeGetLastError()}")
-            return false
+            return@withLock false
         }
         punctuatorHandle = h
-        loadedPunctuatorPath = pFile.absolutePath
+        loadedPunctuatorPath = desiredId
         loadedPunctuatorThreads = effectiveThreads
-        return true
+        true
     }
 
     private fun unloadAsrLocked() {
@@ -554,15 +632,17 @@ class EngineManager(
         }
     }
 
-    private fun unloadLocked() {
+    private suspend fun unloadLocked() {
         idleUnloadJob?.cancel()
         idleUnloadJob = null
         unloadAsrLocked()
-        unloadPunctuatorLocked()
+        punctMutex.withLock {
+            unloadPunctuatorLocked()
+        }
         _state.value = EngineState.Unloaded
     }
 
-    private fun scheduleIdleUnloadIfNeeded() {
+    private suspend fun scheduleIdleUnloadIfNeeded() {
         val policy = settings.current.ramPolicy
         when (policy) {
             RamPolicy.UNLOAD_IMMEDIATELY -> unloadLocked()

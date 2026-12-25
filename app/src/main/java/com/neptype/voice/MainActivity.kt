@@ -43,22 +43,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Shortcut
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -78,6 +72,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -174,8 +170,13 @@ private fun NepTypeAppRoot() {
     var importing by remember { mutableStateOf(false) }
     var importProgress by remember { mutableFloatStateOf(0f) }
     var importLabel by remember { mutableStateOf("") }
+    var optimizing by remember { mutableStateOf(false) }
+    var optimizeProgress by remember { mutableFloatStateOf(0f) }
+    var optimizeLabel by remember { mutableStateOf("") }
+    var showOptimizeDialog by remember { mutableStateOf(false) }
     var installedModels by remember(refreshTick) { mutableStateOf(ModelStorage.listInstalledModels(context)) }
     var installedPunctuators by remember(refreshTick) { mutableStateOf(ModelStorage.listInstalledPunctuators(context)) }
+    val bundledPunctuatorBytes = remember { ModelStorage.bundledPunctuatorSizeBytes(context) }
     var readinessExpanded by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
@@ -268,14 +269,14 @@ private fun NepTypeAppRoot() {
                 NavigationBarItem(
                     selected = activeTab == HomeTab.DICTATE,
                     onClick = { activeTab = HomeTab.DICTATE },
-                    icon = { Icon(Icons.Default.Mic, contentDescription = "Dictate") },
+                    icon = { Icon(painterResource(R.drawable.ic_mic), contentDescription = "Dictate", modifier = Modifier.size(22.dp)) },
                     label = { Text("Dictate", fontSize = 11.5.sp) },
                     colors = navBarColors()
                 )
                 NavigationBarItem(
                     selected = activeTab == HomeTab.HISTORY,
                     onClick = { activeTab = HomeTab.HISTORY },
-                    icon = { Icon(Icons.Default.History, contentDescription = "History") },
+                    icon = { Icon(painterResource(R.drawable.ic_history), contentDescription = "History", modifier = Modifier.size(22.dp)) },
                     label = {
                         Text(
                             if (history.isEmpty()) "History" else "History (${history.size})",
@@ -287,7 +288,7 @@ private fun NepTypeAppRoot() {
                 NavigationBarItem(
                     selected = activeTab == HomeTab.SETUP,
                     onClick = { activeTab = HomeTab.SETUP },
-                    icon = { Icon(Icons.Default.Tune, contentDescription = "Setup") },
+                    icon = { Icon(painterResource(R.drawable.ic_tune), contentDescription = "Setup", modifier = Modifier.size(22.dp)) },
                     label = { Text("Setup", fontSize = 11.5.sp) },
                     colors = navBarColors()
                 )
@@ -348,7 +349,7 @@ private fun NepTypeAppRoot() {
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = if (coreReady) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+                                    imageVector = if (coreReady) Icons.Default.CheckCircle else Icons.Default.Warning,
                                     contentDescription = null,
                                     tint = if (coreReady) NepalPalette.EmeraldOk else NepalPalette.AmberWarn,
                                     modifier = Modifier.size(19.dp)
@@ -371,7 +372,7 @@ private fun NepTypeAppRoot() {
                                     )
                                 }
                                 Icon(
-                                    imageVector = if (showDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    imageVector = if (showDetails) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                                     contentDescription = "Toggle details",
                                     tint = NepalPalette.IceSlate
                                 )
@@ -428,10 +429,10 @@ private fun NepTypeAppRoot() {
                             Spacer(Modifier.height(10.dp))
                             SettingToggleRow(
                                 title = "Auto Punctuation (Cadence-Fast)",
-                                subtitle = if (selectedPunctuator != null) {
-                                    "Restores ।, ?, !, , offline via ${selectedPunctuator.name}"
-                                } else {
-                                    "Push or import cadence-fast-q8_0.gguf in Setup to enable"
+                                subtitle = when {
+                                    selectedPunctuator != null -> "Restores ।, ?, !, , offline via ${selectedPunctuator.name}"
+                                    bundledPunctuatorBytes > 0L -> "Built into app · zero extra storage (KleidiAI accelerated)"
+                                    else -> "Import cadence-fast-q8_0.gguf in Setup to enable"
                                 },
                                 checked = settings.punctuationEnabled,
                                 onCheckedChange = { app.settingsRepository.setPunctuationEnabled(it) }
@@ -509,7 +510,7 @@ private fun NepTypeAppRoot() {
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
                                     Icon(
-                                        Icons.AutoMirrored.Filled.Shortcut,
+                                        painterResource(R.drawable.ic_shortcut),
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -560,7 +561,7 @@ private fun NepTypeAppRoot() {
                             if (history.isNotEmpty()) {
                                 IconButton(onClick = { app.historyRepository.clear() }) {
                                     Icon(
-                                        Icons.Default.DeleteOutline,
+                                        Icons.Default.Delete,
                                         contentDescription = "Clear history",
                                         tint = NepalPalette.IceSlate
                                     )
@@ -624,16 +625,20 @@ private fun NepTypeAppRoot() {
                                 )
                             }
 
-                            if (importing) {
+                            if (importing || optimizing) {
                                 Spacer(Modifier.height(10.dp))
                                 LinearProgressIndicator(
-                                    progress = { importProgress },
+                                    progress = { if (optimizing) optimizeProgress else importProgress },
                                     modifier = Modifier.fillMaxWidth(),
-                                    color = NepalPalette.SimrikCrimson,
+                                    color = if (optimizing) NepalPalette.SuryaGold else NepalPalette.SimrikCrimson,
                                     trackColor = NepalPalette.HimalayanRaised
                                 )
                                 Spacer(Modifier.height(4.dp))
-                                Text(importLabel, color = NepalPalette.IceSlate, fontSize = 12.sp)
+                                Text(
+                                    text = if (optimizing) optimizeLabel else importLabel,
+                                    color = NepalPalette.IceSlate,
+                                    fontSize = 12.sp
+                                )
                             }
 
                             Spacer(Modifier.height(12.dp))
@@ -643,12 +648,12 @@ private fun NepTypeAppRoot() {
                             ) {
                                 Button(
                                     onClick = { modelPickerLauncher.launch(arrayOf("*/*")) },
-                                    enabled = !importing,
+                                    enabled = !importing && !optimizing,
                                     colors = ButtonDefaults.buttonColors(containerColor = NepalPalette.SimrikCrimson),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(painterResource(R.drawable.ic_folder_open), contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Import .gguf")
                                 }
@@ -664,19 +669,42 @@ private fun NepTypeAppRoot() {
                                             app.settingsRepository.setPunctuatorPath(foundP.first().file.absolutePath)
                                         }
                                         val msg = when {
-                                            found.isNotEmpty() && foundP.isNotEmpty() -> "Found ASR + Cadence-Fast"
+                                            found.isNotEmpty() && foundP.isNotEmpty() -> "Found ASR + custom punctuator"
                                             found.isNotEmpty() -> "Found ${found.first().name}"
                                             foundP.isNotEmpty() -> "Found ${foundP.first().name}"
                                             else -> "No .gguf found in models folder"
                                         }
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     },
-                                    enabled = !importing,
+                                    enabled = !importing && !optimizing,
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Scan")
+                                }
+                            }
+
+                            if (selectedFile != null && ModelStorage.canOptimizeToQ4_0(selectedFile)) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { showOptimizeDialog = true },
+                                    enabled = !importing && !optimizing,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_bolt),
+                                        contentDescription = null,
+                                        tint = NepalPalette.SuryaGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "Optimize for Phone (Q4_0 · ~50% less RAM & faster)",
+                                        color = NepalPalette.SuryaGold,
+                                        fontSize = 12.sp
+                                    )
                                 }
                             }
 
@@ -686,10 +714,11 @@ private fun NepTypeAppRoot() {
                                     val url = "https://huggingface.co/TheAnimatrix/indic-transcribe-flex-gguf/tree/main"
                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 },
+                                enabled = !importing && !optimizing,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Download Indic-Transcribe-Flex GGUF (Hugging Face)", fontSize = 12.sp)
                             }
@@ -727,17 +756,18 @@ private fun NepTypeAppRoot() {
                                 color = NepalPalette.HimalayanBorder.copy(alpha = 0.45f),
                                 modifier = Modifier.padding(vertical = 10.dp)
                             )
+                            val hasPunctuator = selectedPunctuator != null || bundledPunctuatorBytes > 0L
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = if (selectedPunctuator != null) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+                                    imageVector = if (hasPunctuator) Icons.Default.CheckCircle else Icons.Default.Warning,
                                     contentDescription = null,
-                                    tint = if (selectedPunctuator != null) NepalPalette.EmeraldOk else NepalPalette.AmberWarn,
+                                    tint = if (hasPunctuator) NepalPalette.EmeraldOk else NepalPalette.AmberWarn,
                                     modifier = Modifier.size(19.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = selectedPunctuator?.name ?: "Cadence-Fast Punctuator (Optional)",
+                                        text = selectedPunctuator?.name ?: "Cadence-Fast Punctuator (Built-in)",
                                         color = NepalPalette.SnowWhite,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.5.sp,
@@ -745,9 +775,13 @@ private fun NepTypeAppRoot() {
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = selectedPunctuator?.let {
-                                            "${ModelStorage.formatBytes(it.length())} · Bundled Gemma-3-270M Q8_0 (mmap)"
-                                        } ?: "Bundled in APK · auto-extracts on first run",
+                                        text = when {
+                                            selectedPunctuator != null ->
+                                                "${ModelStorage.formatBytes(selectedPunctuator.length())} · Custom imported punctuator (KleidiAI)"
+                                            bundledPunctuatorBytes > 0L ->
+                                                "${ModelStorage.formatBytes(bundledPunctuatorBytes)} · Zero-copy APK mmap (0 MB extra storage)"
+                                            else -> "Unavailable"
+                                        },
                                         color = NepalPalette.IceSlate,
                                         fontSize = 11.5.sp
                                     )
@@ -1171,6 +1205,75 @@ private fun NepTypeAppRoot() {
             }
         }
     }
+
+    if (showOptimizeDialog && selectedFile != null) {
+        val srcFile = selectedFile
+        val startOptimization = { deleteOriginal: Boolean ->
+            showOptimizeDialog = false
+            scope.launch {
+                optimizing = true
+                optimizeProgress = 0f
+                optimizeLabel = "Optimizing ${srcFile.name} to Q4_0 on-device…"
+                val res = app.engineManager.optimizeModelToQ4_0(
+                    srcFile = srcFile,
+                    deleteOriginal = deleteOriginal
+                ) { done, total ->
+                    if (total > 0L) {
+                        val pct = ((done * 100L) / total).coerceIn(0L, 100L)
+                        optimizeProgress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        optimizeLabel = "Optimizing to Q4_0… $pct%"
+                    }
+                }
+                optimizing = false
+                refreshTick++
+                res.onSuccess { dst ->
+                    Toast.makeText(
+                        context,
+                        "Optimized: ${dst.name} (${ModelStorage.formatBytes(dst.length())})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        "Optimization failed: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showOptimizeDialog = false },
+            containerColor = NepalPalette.HimalayanCard,
+            titleContentColor = NepalPalette.SnowWhite,
+            textContentColor = NepalPalette.IceSlate,
+            title = { Text("Optimize Model for Phone (Q4_0)?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Converts your Q8_0 voice model right on your phone (~5–10 seconds) so it uses ~50% less RAM (~500 MB saved), ~540 MB less storage, and runs faster on ARM processors while keeping Mix, शुद्ध, Rom, and EN modes intact.\n\nYou can either keep both models to compare accuracy or delete the old Q8_0 copy after optimization succeeds.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { startOptimization(true) },
+                    colors = ButtonDefaults.buttonColors(containerColor = NepalPalette.SimrikCrimson)
+                ) {
+                    Text("Optimize & Free ~540 MB")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { startOptimization(false) }) {
+                        Text("Keep Both", color = NepalPalette.SuryaGold)
+                    }
+                    TextButton(onClick = { showOptimizeDialog = false }) {
+                        Text("Cancel", color = NepalPalette.IceSlate)
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1214,7 +1317,7 @@ private fun CopyCodeRow(label: String, value: String, onCopy: () -> Unit) {
             )
         }
         Spacer(Modifier.width(6.dp))
-        Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = NepalPalette.IceSlate, modifier = Modifier.size(15.dp))
+        Icon(painterResource(R.drawable.ic_content_copy), contentDescription = "Copy", tint = NepalPalette.IceSlate, modifier = Modifier.size(15.dp))
     }
 }
 
@@ -1231,7 +1334,7 @@ private fun PermissionRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+            imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
             contentDescription = null,
             tint = if (granted) NepalPalette.EmeraldOk else NepalPalette.AmberWarn,
             modifier = Modifier.size(19.dp)
@@ -1309,7 +1412,7 @@ private fun CompactHistoryItem(entry: TranscriptEntry, onCopy: () -> Unit) {
             modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(6.dp))
-        Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = NepalPalette.IceSlate, modifier = Modifier.size(16.dp))
+        Icon(painterResource(R.drawable.ic_content_copy), contentDescription = "Copy", tint = NepalPalette.IceSlate, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -1348,7 +1451,7 @@ private fun HistoryCard(entry: TranscriptEntry, onCopy: () -> Unit) {
             }
         }
         IconButton(onClick = onCopy) {
-            Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = NepalPalette.IceSlate, modifier = Modifier.size(18.dp))
+            Icon(painterResource(R.drawable.ic_content_copy), contentDescription = "Copy", tint = NepalPalette.IceSlate, modifier = Modifier.size(18.dp))
         }
     }
 }

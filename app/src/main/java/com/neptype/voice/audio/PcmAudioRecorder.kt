@@ -129,7 +129,9 @@ class PcmAudioRecorder {
                                     if (clauseFloats.size >= (SAMPLE_RATE * MIN_VALID_DURATION_MS) / 1000L) {
                                         clausesEmittedLocal++
                                         emittedClauses = clausesEmittedLocal
-                                        clauseStartChunkIdx = pcmList.size
+                                        // Release already-emitted audio chunks immediately to keep long-hold RAM minimal
+                                        pcmList.clear()
+                                        clauseStartChunkIdx = 0
                                         clauseSpeechMs = 0
                                         trailingSilenceMs = 0
                                         runCatching { onClauseReady?.invoke(clauseFloats) }

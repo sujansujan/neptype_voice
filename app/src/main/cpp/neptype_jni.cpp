@@ -3,9 +3,14 @@
 
 #include "transcribe.h"
 #include "cadence_punct.h"
+#include "gguf_quantize_q4.h"
 #include "ggml-backend.h"
 
+#include <sched.h>
+#include <sys/resource.h>
+
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -19,6 +24,57 @@ constexpr const char * kLogTag = "NepTypeNative";
 std::mutex        g_error_mutex;
 std::string       g_last_error;
 std::atomic<bool> g_log_initialized{false};
+
+std::mutex        g_affinity_mutex;
+std::vector<int>  g_prime_cores;
+
+// Temporarily raises thread priority and pins inference + spawned GGML workers to prime CPU cores.
+struct PrimeCoreAffinityGuard {
+    bool      had_affinity = false;
+    cpu_set_t prev_mask{};
+    bool      had_prio = false;
+    int       prev_prio = 0;
+
+    PrimeCoreAffinityGuard() {
+        std::vector<int> cores;
+        {
+            std::lock_guard<std::mutex> lk(g_affinity_mutex);
+            cores = g_prime_cores;
+        }
+        if (!cores.empty()) {
+            CPU_ZERO(&prev_mask);
+            if (sched_getaffinity(0, sizeof(prev_mask), &prev_mask) == 0) {
+                cpu_set_t target;
+                CPU_ZERO(&target);
+                for (int c : cores) {
+                    if (c >= 0 && c < CPU_SETSIZE) {
+                        CPU_SET(c, &target);
+                    }
+                }
+                if (sched_setaffinity(0, sizeof(target), &target) == 0) {
+                    had_affinity = true;
+                }
+            }
+        }
+        errno = 0;
+        int cur = getpriority(PRIO_PROCESS, 0);
+        if (errno == 0 && cur > -8) {
+            if (setpriority(PRIO_PROCESS, 0, -8) == 0) {
+                prev_prio = cur;
+                had_prio = true;
+            }
+        }
+    }
+
+    ~PrimeCoreAffinityGuard() {
+        if (had_affinity) {
+            sched_setaffinity(0, sizeof(prev_mask), &prev_mask);
+        }
+        if (had_prio) {
+            setpriority(PRIO_PROCESS, 0, prev_prio);
+        }
+    }
+};
 
 void set_last_error(const std::string & msg) {
     std::lock_guard<std::mutex> lock(g_error_mutex);
@@ -180,6 +236,24 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeGetGpuInfo(JNIEnv * e
     return utf8_to_jstring(env, "");
 }
 
+JNIEXPORT void JNICALL
+Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeSetPrimeCores(
+    JNIEnv * env,
+    jobject /*thiz*/,
+    jintArray jCores) {
+
+    std::vector<int> cores;
+    if (jCores != nullptr) {
+        const jsize n = env->GetArrayLength(jCores);
+        if (n > 0) {
+            cores.resize(static_cast<size_t>(n));
+            env->GetIntArrayRegion(jCores, 0, n, cores.data());
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_affinity_mutex);
+    g_prime_cores = std::move(cores);
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeLoadModel(
     JNIEnv * env,
@@ -189,6 +263,7 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeLoadModel(
     jboolean useMmap,
     jint backendMode) {
 
+    PrimeCoreAffinityGuard affinity_guard;
     std::string model_path = jstring_to_utf8(env, jModelPath);
     if (model_path.empty()) {
         set_last_error("Model path is empty");
@@ -419,6 +494,7 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeTranscribe(
         return make_result(TRANSCRIBE_ERR_INVALID_ARG, "Session closed", "", false, 0.f, 0.f, 0.f);
     }
 
+    PrimeCoreAffinityGuard affinity_guard;
     handle->abort_flag.store(false, std::memory_order_relaxed);
     transcribe_reset_timings(handle->session);
 
@@ -524,12 +600,38 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeLoadPunctuator(
     jstring jModelPath,
     jint threads) {
 
+    PrimeCoreAffinityGuard affinity_guard;
     std::string path = jstring_to_utf8(env, jModelPath);
     std::string err;
     neptype::CadencePunctuator * p = neptype::cadence_load_file(path.c_str(), static_cast<int>(threads), err);
     if (p == nullptr) {
         set_last_error(err);
         __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Punctuator load failed: %s", err.c_str());
+        return 0;
+    }
+    return reinterpret_cast<jlong>(p);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeLoadPunctuatorFd(
+    JNIEnv * /*env*/,
+    jobject /*thiz*/,
+    jint fd,
+    jlong offset,
+    jlong length,
+    jint threads) {
+
+    PrimeCoreAffinityGuard affinity_guard;
+    std::string err;
+    neptype::CadencePunctuator * p = neptype::cadence_load_fd(
+        static_cast<int>(fd),
+        static_cast<int64_t>(offset),
+        static_cast<int64_t>(length),
+        static_cast<int>(threads),
+        err);
+    if (p == nullptr) {
+        set_last_error(err);
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Punctuator APK fd load failed: %s", err.c_str());
         return 0;
     }
     return reinterpret_cast<jlong>(p);
@@ -552,6 +654,7 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativePunctuate(
         return jText;
     }
 
+    PrimeCoreAffinityGuard affinity_guard;
     auto * p = reinterpret_cast<neptype::CadencePunctuator *>(jHandle);
     std::string output;
     std::string err;
@@ -573,6 +676,56 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeUnloadPunctuator(
         return;
     }
     neptype::cadence_free(reinterpret_cast<neptype::CadencePunctuator *>(jHandle));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeOptimizeModelQ4_0(
+    JNIEnv * env,
+    jobject /*thiz*/,
+    jstring jSrcPath,
+    jstring jDstPath,
+    jint threads,
+    jobject jListener) {
+
+    std::string src = jstring_to_utf8(env, jSrcPath);
+    std::string dst = jstring_to_utf8(env, jDstPath);
+    if (src.empty() || dst.empty()) {
+        set_last_error("Source or destination path is empty");
+        return JNI_FALSE;
+    }
+
+    jmethodID onProgressMethod = nullptr;
+    if (jListener != nullptr) {
+        jclass cls = env->GetObjectClass(jListener);
+        if (cls != nullptr) {
+            onProgressMethod = env->GetMethodID(cls, "onProgress", "(JJ)V");
+            env->DeleteLocalRef(cls);
+        }
+    }
+
+    PrimeCoreAffinityGuard affinity_guard;
+    std::string err;
+    const bool ok = neptype::optimize_gguf_q8_to_q4_0(
+        src,
+        dst,
+        static_cast<int>(threads),
+        [&](int64_t done, int64_t total) {
+            if (jListener != nullptr && onProgressMethod != nullptr) {
+                env->CallVoidMethod(jListener, onProgressMethod, static_cast<jlong>(done), static_cast<jlong>(total));
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                }
+            }
+        },
+        err);
+
+    if (!ok) {
+        set_last_error(err);
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Q4_0 optimization failed: %s", err.c_str());
+        return JNI_FALSE;
+    }
+    set_last_error("");
+    return JNI_TRUE;
 }
 
 }  // extern "C"

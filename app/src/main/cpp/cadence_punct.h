@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace neptype {
@@ -7,6 +8,18 @@ namespace neptype {
 struct CadencePunctuator;
 
 CadencePunctuator * cadence_load_file(const char * path, int n_threads, std::string & out_error);
+
+/**
+ * Zero-copy load directly from an open file descriptor + byte range (e.g. uncompressed
+ * asset inside Android APK via AssetFileDescriptor), eliminating 282 MB disk duplication.
+ */
+CadencePunctuator * cadence_load_fd(
+    int           fd,
+    int64_t       offset,
+    int64_t       length,
+    int           n_threads,
+    std::string & out_error);
+
 void cadence_free(CadencePunctuator * p);
 
 /**
