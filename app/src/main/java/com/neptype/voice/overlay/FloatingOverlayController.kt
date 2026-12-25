@@ -356,6 +356,7 @@ class FloatingOverlayController(
             NepaliMode.MIXED_DEVANAGARI -> Color.parseColor("#183063")
             NepaliMode.PURE_DEVANAGARI -> Color.parseColor("#6B122A")
             NepaliMode.ROMANIZED -> Color.parseColor("#1D3B5C")
+            NepaliMode.ENGLISH -> Color.parseColor("#14532D")
         }
         bg.setColor(tint)
     }

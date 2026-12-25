@@ -6,7 +6,7 @@ object OverlayIntents {
     const val ACTION_TOGGLE_OVERLAY = "com.neptype.voice.ACTION_TOGGLE_OVERLAY"
     const val ACTION_CYCLE_MODE = "com.neptype.voice.ACTION_CYCLE_MODE"
 
-    /** Optional string extra: "mixed", "pure", or "romanized" */
+    /** Optional string extra: "mixed", "pure", "romanized", or "english" */
     const val EXTRA_MODE = "extra_mode"
 
     /** Optional boolean extra: hide overlay automatically after one dictation */

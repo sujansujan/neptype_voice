@@ -411,7 +411,7 @@ class EngineManager(
             return piece
         }
 
-        val latinOnly = (mode == NepaliMode.ROMANIZED)
+        val latinOnly = (mode == NepaliMode.ROMANIZED || mode == NepaliMode.ENGLISH)
         if (mode.applyRomanizedCleaner && curSettings.cleanRomanized) {
             piece = RomanizedNepaliCleaner.clean(piece)
         }

@@ -339,7 +339,7 @@ private fun StatusBadgeChip(label: String, active: Boolean) {
 }
 
 /**
- * Flag-inspired 3-segment Nepali output mode selector with script preview.
+ * Flag-inspired 4-segment output mode selector (Mix / शुद्ध / Rom / EN).
  */
 @Composable
 fun NepaliModeTriSelector(
@@ -361,6 +361,7 @@ fun NepaliModeTriSelector(
                 NepaliMode.MIXED_DEVANAGARI -> "Mix" to "मिश्रित"
                 NepaliMode.PURE_DEVANAGARI -> "शुद्ध" to "Pure"
                 NepaliMode.ROMANIZED -> "Rom" to "Latin"
+                NepaliMode.ENGLISH -> "EN" to "English"
             }
             Column(
                 modifier = Modifier
@@ -379,19 +380,21 @@ fun NepaliModeTriSelector(
                         shape = RoundedCornerShape(12.dp)
                     )
                     .clickable { onSelect(mode) }
-                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = title,
                     color = if (selected) NepalPalette.SnowWhite else NepalPalette.IceSlate,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
+                    fontSize = 14.sp,
+                    maxLines = 1
                 )
                 Text(
                     text = sub,
                     color = if (selected) NepalPalette.SnowWhite.copy(alpha = 0.85f) else NepalPalette.IceSlate.copy(alpha = 0.7f),
-                    fontSize = 11.sp
+                    fontSize = 10.5.sp,
+                    maxLines = 1
                 )
                 Spacer(Modifier.height(4.dp))
                 Box(

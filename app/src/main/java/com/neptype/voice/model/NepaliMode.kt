@@ -43,6 +43,15 @@ enum class NepaliMode(
         languageCode = "ne-Latn",
         itnMode = NativeTranscribeEngine.ITN_DEFAULT,
         applyRomanizedCleaner = true
+    ),
+    ENGLISH(
+        id = "english",
+        displayName = "English",
+        shortBadge = "EN",
+        subtitle = "-l en (South Asian English)",
+        languageCode = "en",
+        itnMode = NativeTranscribeEngine.ITN_DEFAULT,
+        applyRomanizedCleaner = false
     );
 
     fun next(): NepaliMode {

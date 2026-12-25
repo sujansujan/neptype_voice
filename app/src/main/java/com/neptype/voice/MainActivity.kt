@@ -411,11 +411,13 @@ private fun NepTypeAppRoot() {
                     // Mode selector + Live test pad
                     item {
                         PennantSectionCard(
-                            title = "Nepali Output Script",
-                            subtitle = if (settings.activeMode == NepaliMode.ROMANIZED && settings.smartRomanizedPipeline) {
-                                "Smart Romanized · High-accuracy Mix engine → English letters"
-                            } else {
-                                "Flags: ${settings.activeMode.subtitle}"
+                            title = "Voice Language & Style",
+                            subtitle = when {
+                                settings.activeMode == NepaliMode.ROMANIZED && settings.smartRomanizedPipeline ->
+                                    "Smart Romanized · High-accuracy Mix engine → English letters"
+                                settings.activeMode == NepaliMode.ENGLISH ->
+                                    "English · Tuned for Nepali & South Asian accents (-l en)"
+                                else -> "Flags: ${settings.activeMode.subtitle}"
                             }
                         ) {
                             NepaliModeTriSelector(
@@ -1158,7 +1160,7 @@ private fun NepTypeAppRoot() {
                                 Spacer(Modifier.height(5.dp))
                             }
                             Text(
-                                text = "Extras: extra_mode = mixed | pure | romanized · extra_auto_hide_after_dictation = true/false",
+                                text = "Extras: extra_mode = mixed | pure | romanized | english · extra_auto_hide_after_dictation = true/false",
                                 color = NepalPalette.IceSlate,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace

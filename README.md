@@ -6,10 +6,11 @@
 
 ## What It Does
 
-- **3 Nepali Typing Styles (tap the badge to switch instantly):**
+- **4 Typing Styles (tap the badge to switch instantly):**
   - **`Mix` (मिश्रित):** Everyday Nepali in Devanagari with English words kept clean (e.g., `मेरो phone ready छ।`)
   - **`शुद्ध` (Pure):** Pure Devanagari Nepali
   - **`Rom` (Smart Romanized):** Uses the sharper Nepali engine and converts cleanly to natural English letters (`Ma ghar janchhu.`), keeping English words intact and always using regular full stops (`.`)
+  - **`EN` (English):** Dedicated English mode tuned for Nepali & South Asian accents using the exact same offline model (zero extra download) with regular English punctuation
 - **Automatic Punctuation Built Right In:**
   - Automatically adds full stops (`।` in Devanagari, `.` in Romanized — and `.` whenever a mixed sentence ends with an English word), commas (`,`), question marks (`?`), and exclamation marks (`!`) — no extra punctuation download needed.
   - Smart Nepali grammar rules avoid wrong `?` marks on normal sentences containing `के`, `कहाँ`, `कति`, `कस्तो`, `किन`, or `होइन`.
