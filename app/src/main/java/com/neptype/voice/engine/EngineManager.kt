@@ -129,7 +129,7 @@ class EngineManager(
             unloadLocked()
             val dstFile = ModelStorage.buildOptimizedQ4TargetFile(srcFile)
             val threads = PerfCoreDetector.resolveThreadCount(settings.current.cpuThreads)
-            val ok = NativeTranscribeEngine.nativeOptimizeModelQ4_0(
+            val ok = NativeTranscribeEngine.nativeOptimizeModelQ4(
                 srcPath = srcFile.absolutePath,
                 dstPath = dstFile.absolutePath,
                 threads = threads,

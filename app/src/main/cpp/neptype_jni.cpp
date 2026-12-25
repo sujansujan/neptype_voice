@@ -679,7 +679,7 @@ Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeUnloadPunctuator(
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeOptimizeModelQ4_0(
+Java_com_neptype_voice_engine_NativeTranscribeEngine_nativeOptimizeModelQ4(
     JNIEnv * env,
     jobject /*thiz*/,
     jstring jSrcPath,

@@ -70,7 +70,7 @@ object NativeTranscribeEngine {
     external fun nativeUnloadPunctuator(handle: Long)
 
     // On-device Q8_0 -> Q4_0 GGUF optimizer (preserves all KV metadata)
-    external fun nativeOptimizeModelQ4_0(
+    external fun nativeOptimizeModelQ4(
         srcPath: String,
         dstPath: String,
         threads: Int,
